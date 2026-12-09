@@ -1,0 +1,113 @@
+# Food Extras: uses every kind of change Weld can make, on SteelMC's hunger system.
+id = "food_extras"
+name = "Food Extras"
+version = "0.1.0"
+init = true
+# Hunger Tweak also changes `add_exhaustion`; this mod's changes go inside its.
+after = ["hunger_tweak"]
+
+[dependencies]
+fastrand = "2"
+
+# Per-object data: how many hunger ticks a player has had.
+[[field]]
+file = "steel-core/src/player/food_data.rs"
+target = "FoodData"
+name = "ticks_seen"
+type = "u64"
+default = "0"   # FoodData::new is a const fn, so the starting value must be a constant
+
+# Per-object data: how often a player has healed from food.
+[[field]]
+file = "steel-core/src/player/mod.rs"
+target = "Player"
+name = "food_heals"
+type = "std::sync::atomic::AtomicU32"
+
+# FoodData's private `add` becomes public, so `eat` below can use it.
+[[widen]]
+file = "steel-core/src/player/food_data.rs"
+target = "FoodData::add"
+
+[[derive]]
+file = "steel-core/src/player/food_data.rs"
+target = "FoodData"
+traits = ["PartialEq"]
+
+# Every hunger tick, whichever way it returns.
+[[inject]]
+file = "steel-core/src/player/food_data.rs"
+target = "FoodData::tick"
+at = "tail"
+hook = "after_food_tick"
+
+# Saturation drains by `saturation_drain` instead of 1.0 when exhaustion runs over.
+[[inject]]
+file = "steel-core/src/player/food_data.rs"
+target = "FoodData::tick"
+at = "constant"
+value = "1.0"
+count = 3
+ordinal = 0
+hook = "saturation_drain"
+
+# The food level the regeneration checks see (the second read; the first is the starving one).
+[[inject]]
+file = "steel-core/src/player/food_data.rs"
+target = "FoodData::tick"
+at = "read"
+field = "food_level"
+count = 2
+ordinal = 1
+hook = "food_level_seen"
+
+# Caps exhaustion at `max_exhaustion`.
+[[inject]]
+file = "steel-core/src/player/food_data.rs"
+target = "FoodData::add_exhaustion"
+at = "write"
+field = "exhaustion_level"
+hook = "cap_exhaustion"
+
+# Eating gives `saturation_bonus` times the saturation.
+[[inject]]
+file = "steel-core/src/player/food_data.rs"
+target = "FoodData::eat"
+at = "replace"
+hook = "eat"
+
+# Food healing is scaled by `heal_multiplier`.
+[[inject]]
+file = "steel-core/src/player/food_data.rs"
+target = "Player::tick_food_data"
+at = "after"
+call = "FoodData::tick"
+count = 1
+hook = "scale_heal"
+
+# Counts heals.
+[[inject]]
+file = "steel-core/src/player/food_data.rs"
+target = "Player::tick_food_data"
+at = "before"
+call = "heal"
+count = 1
+hook = "count_heal"
+
+# Starvation damage only happens with `starvation_chance`.
+[[inject]]
+file = "steel-core/src/player/food_data.rs"
+target = "Player::tick_food_data"
+at = "wrap"
+call = "hurt"
+count = 1
+hook = "maybe_starve"
+
+# The damage of starving.
+[[inject]]
+file = "steel-core/src/player/food_data.rs"
+target = "Player::tick_food_data"
+at = "arg"
+call = "hurt"
+arg = 2
+hook = "starve_damage"

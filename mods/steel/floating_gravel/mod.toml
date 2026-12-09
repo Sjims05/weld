@@ -1,0 +1,13 @@
+# Floating Gravel: the blocks listed in the settings don't fall.
+id = "floating_gravel"
+name = "Floating Gravel"
+version = "0.1.0"
+init = true
+
+# FallingBlock has its own `tick` and the BlockBehavior trait's `tick`; `FallingBlock::tick`
+# means its own, like in Rust (`<FallingBlock as BlockBehavior>::tick` would pick the other).
+[[inject]]
+file = "steel-core/src/behavior/blocks/falling/falling_block.rs"
+target = "FallingBlock::tick"
+at = "head"
+hook = "maybe_float"

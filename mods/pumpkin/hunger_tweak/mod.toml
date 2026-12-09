@@ -1,0 +1,11 @@
+id = "hunger_tweak"
+name = "Hunger Tweak"
+version = "0.2.0"
+init = true
+
+# Scale every bit of exhaustion a player gains (sprinting, jumping, mining, fighting, ...).
+[[inject]]
+file = "crates/pumpkin-core/src/entity/hunger.rs"
+target = "HungerManager::add_exhaustion"
+at = "head"
+hook = "on_add_exhaustion"

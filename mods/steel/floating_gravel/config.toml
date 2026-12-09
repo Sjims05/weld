@@ -1,0 +1,2 @@
+# Blocks that don't fall: they stay where they're placed, like normal blocks.
+floating = ["minecraft:gravel"]

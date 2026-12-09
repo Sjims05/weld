@@ -1,0 +1,22 @@
+# The servers weld can patch. Each gets its own checkout, work copy and mods folder (mods/<server>/).
+
+[servers.pumpkin]
+upstream = "upstream"                       # untouched checkout of Pumpkin-MC/Pumpkin
+work = "pumpkin-work"                               # patched copy that gets built
+core_crate = "crates/pumpkin-core"          # the mods' code is compiled into this crate
+core_name = "pumpkin_core"
+log = "tracing"                             # logging crate the core uses: "tracing" or "log"
+# Where the loader runs the mods' init(): the start of this function.
+entry_file = "crates/pumpkin-core/src/lib.rs"
+entry_target = "PumpkinServer::init_plugins"
+
+[servers.steel]
+upstream = "steel-upstream"                 # untouched checkout of Steel-Foundation/SteelMC
+work = "steel-work"
+core_crate = "steel-core"
+core_name = "steel_core"
+log = "log"
+entry_file = "steel/src/lib.rs"
+entry_target = "SteelServer::start"
+# Runs the Flint tests in `weld steel test` (SteelMC's own cargo alias).
+flint = ["flint-dev"]

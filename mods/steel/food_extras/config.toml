@@ -1,0 +1,12 @@
+# How much saturation is used up each time exhaustion runs over (vanilla: 1.0).
+saturation_drain = 1.0
+# The most exhaustion that can build up (vanilla: 40.0).
+max_exhaustion = 40.0
+# Saturation from eating is multiplied by this (vanilla: 1.0).
+saturation_bonus = 1.0
+# Healing from a full hunger bar is multiplied by this (vanilla: 1.0).
+heal_multiplier = 1.0
+# The chance that a starving player takes damage, 0.0 to 1.0 (vanilla: 1.0).
+starvation_chance = 1.0
+# Damage per starvation hit (vanilla: 1.0).
+starvation_damage = 1.0

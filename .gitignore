@@ -1,0 +1,14 @@
+/target
+# Server checkouts and the woven work copies (see weld.toml)
+/upstream
+/steel-upstream
+/pumpkin-work
+/steel-work
+# Local test servers (worlds, ops lists, logs)
+/pumpkin-run
+/steel-run
+# Survey downloads (mod jars)
+/research/data
+/research/data-content
+__pycache__/
+*.log

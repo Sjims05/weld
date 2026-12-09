@@ -1,0 +1,44 @@
+{
+    "flintVersion": "1.0.0",
+    "name": "floating_gravel_gravel_floats",
+    "description": "With Floating Gravel, gravel placed over air stays put, while sand still falls.",
+    "tags": ["gravity", "gravel", "weld"],
+    "minecraftIds": ["minecraft:gravel", "minecraft:sand", "minecraft:stone"],
+    "dependencies": [],
+    "setup": {
+        "cleanup": {
+            "region": [ [0, 0, 0], [2, 9, 2] ]
+        }
+    },
+    "timeline": [
+        {
+            "at": 0,
+            "do": "fill",
+            "region": [ [0, 0, 0], [2, 0, 2] ],
+            "with": {"id": "minecraft:stone"}
+        },
+        {
+            "at": 1,
+            "do": "place",
+            "pos": [1, 5, 1],
+            "block": {"id": "minecraft:gravel"}
+        },
+        {
+            "at": 1,
+            "do": "place",
+            "pos": [0, 5, 0],
+            "block": {"id": "minecraft:sand"}
+        },
+        {
+            "at": 60,
+            "do": "assert",
+            "checks": [
+                { "pos": [1, 5, 1], "is": {"id": "minecraft:gravel"} },
+                { "pos": [1, 1, 1], "is": {"id": "minecraft:air"} },
+                { "pos": [0, 1, 0], "is": {"id": "minecraft:sand"} },
+                { "pos": [0, 5, 0], "is": {"id": "minecraft:air"} }
+            ]
+        }
+    ],
+    "breakpoints": []
+}

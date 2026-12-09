@@ -1,0 +1,20 @@
+[package]
+name = "weld"
+version = "0.2.0"
+edition = "2024"
+description = "Weld: a build-time mod loader that weaves mods into untouched Rust Minecraft server source trees (SteelMC, Pumpkin)."
+license = "MIT OR Apache-2.0"
+
+[dependencies]
+anyhow = "1"
+proc-macro2 = { version = "1", features = ["span-locations"] }
+quote = "1"
+serde = { version = "1", features = ["derive"] }
+syn = { version = "2", features = ["full", "visit", "extra-traits"] }
+toml = "1"
+toml_edit = "0.25"
+walkdir = "2"
+
+# The parser (syn) is slow unoptimised, and weaving parses many server files.
+[profile.dev.package."*"]
+opt-level = 3
