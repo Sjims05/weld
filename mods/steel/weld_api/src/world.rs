@@ -9,6 +9,7 @@
 //! ```text
 //! weld steel world check <saves folder>                        list every chunk that wouldn't load
 //! weld steel world discard-chunk <world folder> <x> <z>        back up its region file, then delete the chunk
+//! weld steel world content <file>                              write the modded blocks and items for Weld Client
 //! ```
 //!
 //! Stop the server first: these read and write region files directly.
@@ -53,7 +54,9 @@ pub fn run_tool<R>() -> Option<R> {
 }
 
 fn tool(args: &[String]) -> io::Result<i32> {
-    let usage = || io::Error::other("usage: check <saves folder> | discard-chunk <world folder> <x> <z>");
+    let usage = || {
+        io::Error::other("usage: check <saves folder> | discard-chunk <world folder> <x> <z> | content <file>")
+    };
     match args {
         [cmd, saves] if cmd == "check" => {
             init_globals();
@@ -73,8 +76,63 @@ fn tool(args: &[String]) -> io::Result<i32> {
             );
             Ok(0)
         }
+        [cmd, file] if cmd == "content" => {
+            init_globals();
+            let registered = super::registered().ok_or_else(|| io::Error::other("the registry wasn't built"))?;
+            fs::write(file, content_json(registered))?;
+            println!("Wrote {} modded block(s) and item(s) to {file}", registered.client.len());
+            Ok(0)
+        }
         _ => Err(usage()),
     }
+}
+
+/// The content list Weld Client reads (design, phase2 §3): every modded block and item in registration
+/// order, so the client registers them in the same order and gets the same ids, plus vanilla's counts,
+/// so a client on another game version can tell its ids would differ.
+#[must_use]
+pub fn content_json(registered: &super::Registered) -> String {
+    fn text(s: &str) -> String {
+        let mut out = String::from('"');
+        for c in s.chars() {
+            match c {
+                '"' => out.push_str("\\\""),
+                '\\' => out.push_str("\\\\"),
+                c if (c as u32) < 0x20 => {
+                    let _ = write!(out, "\\u{:04x}", c as u32);
+                }
+                c => out.push(c),
+            }
+        }
+        out.push('"');
+        out
+    }
+    let mut out = String::new();
+    let _ = writeln!(out, "{{");
+    let _ = writeln!(out, "  \"minecraft\": {},", text(steel_utils::MC_VERSION));
+    let _ = writeln!(out, "  \"vanilla_blocks\": {},", registered.vanilla_blocks);
+    let _ = writeln!(out, "  \"vanilla_states\": {},", registered.vanilla_states);
+    let _ = writeln!(out, "  \"vanilla_items\": {},", registered.vanilla_items);
+    let _ = writeln!(out, "  \"entries\": [");
+    for (i, e) in registered.client.iter().enumerate() {
+        let kind = match e.kind {
+            super::Kind::Block => "block",
+            super::Kind::Item if e.block_item => "block_item",
+            super::Kind::Item => "item",
+        };
+        let comma = if i + 1 < registered.client.len() { "," } else { "" };
+        let _ = writeln!(
+            out,
+            "    {{ \"kind\": \"{kind}\", \"id\": {}, \"copy_of\": {}, \"looks_like\": {}, \"name\": {} }}{comma}",
+            text(&e.id.to_string()),
+            text(&e.copy_of.to_string()),
+            text(&e.looks_like.to_string()),
+            text(&e.name)
+        );
+    }
+    let _ = writeln!(out, "  ]");
+    let _ = writeln!(out, "}}");
+    out
 }
 
 /// The report `check` prints: one line per chunk, then a summary.

@@ -57,6 +57,23 @@ mod tests {
         let _ = item;
     }
 
+    /// The ids Weld Client must give these too (its spike logs them): blocks, states and items in
+    /// registration order, right after vanilla's.
+    #[test]
+    fn ids_follow_vanilla_in_registration_order() {
+        init_globals();
+        let r = crate::mods::weld_api::registered().unwrap();
+        let state = |name: &'static str, props: &[(&str, &str)]| {
+            let id = Identifier::new("example_gems", name);
+            REGISTRY.blocks.state_id_from_properties(&id, props).unwrap().0
+        };
+        assert_eq!(state("ruby_ore", &[]), r.vanilla_states);
+        assert_eq!(state("ruby_lamp", &[("lit", "true")]), r.vanilla_states + 1);
+        assert_eq!(state("ruby_lamp", &[("lit", "false")]), r.vanilla_states + 2);
+        let item = |name: &'static str| REGISTRY.items.id_from_key(&Identifier::new("example_gems", name)).unwrap();
+        assert_eq!([item("ruby_ore"), item("ruby"), item("ruby_lamp")], [1658, 1659, 1660].map(|i| i - 1658 + r.vanilla_items));
+    }
+
     #[test]
     fn an_old_save_of_the_lamp_loads_after_the_rename_and_new_property() {
         use std::sync::Weak;

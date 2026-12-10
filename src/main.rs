@@ -43,7 +43,9 @@ const USAGE: &str = "usage: weld <server> [patch [--full] | cargo <args> | test 
                weave, build the server, and list every saved chunk that wouldn't load
   world discard-chunk <world folder> <x> <z>
                back up the chunk's region file, then delete the chunk so it's generated again
-               (stop the server first)";
+               (stop the server first)
+  world content <file>
+               write the modded blocks and items, in registration order, for Weld Client";
 
 fn main() -> Result<()> {
     let args: Vec<String> = std::env::args().skip(1).collect();
@@ -122,6 +124,7 @@ fn world(server: &Server, root: &Path, work: &Path, args: &[String]) -> Result<(
     match tool.first().map(String::as_str) {
         Some("check") if tool.len() == 2 => {}
         Some("discard-chunk") if tool.len() == 4 => {}
+        Some("content") if tool.len() == 2 => {}
         _ => bail!("{USAGE}"),
     }
     tool[1] = root.join(&tool[1]).to_string_lossy().into_owned();

@@ -131,8 +131,8 @@ of Java mods.
 | 10 | how the desktop app authenticates to a remote server tool | later | platform |
 | 11 | which Minecraft version HeadlessMC and its launcher support for the real-client test | phase2 §2 | gates step 6 (not step 5) |
 | 12 | how `CAwardStats` is built (filter where); recipes when SteelMC adds them | phase2 §2 | step 4 |
-| 13 | can a Fabric client add blocks from a server list (at join, before launch, or after a restart) | phase2 §3 | the companion spike, before stage 2 |
-| 14 | stage 2: two encoded variants, or vanilla bytes plus an overlay payload for companions | phase2 §3 | the companion spike |
+| 13 | ~~can a Fabric client add blocks from a server list~~ answered 2026-12-10: before launch (or after a restart), not at join | phase2 §3 | done |
+| 14 | stage 2: two encoded variants, or vanilla bytes plus an overlay payload for companions (only if plain clients are allowed) | phase2 §3 | translation for plain clients (optional step) |
 | 15 | how modded data-driven registry entries (enchantments, songs…) are shown to vanilla clients | phase2 §2 | when mods can add them |
 
 ## Decision log
@@ -180,6 +180,8 @@ of Java mods.
 | 2026-12-10 | Mods' client parts: data-driven first, then Rust compiled to WebAssembly inside the companion (the goal) | one language for both sides, sandboxed on the client |
 | 2026-12-10 | WebAssembly is the normal way to write a mod; weaving is for mods that change the engine | no build per pack for most mods, a ready-made server with no third-party mods inside, one language for both sides |
 | 2026-12-10 | Shared builds with other people's mods are allowed when every mod inside is open, compatible and allows redistribution, with the complete source offered | GPL and AGPL allow sharing a build with its source; the limit is each mod's own licence |
+| 2026-12-10 | The companion client mod is named **Weld Client** (mod id `weld_client`, repo `weld-client`); "companion" stays the word for its role | "Weld API" is the library mods code against (both sides, with WASM); the client mod is the loader's counterpart |
+| 2026-12-10 | Weld Client registers a server's content at startup (installed before launch, or downloaded then a restart); never at join | the spike: registries are locked after startup, and real ids then match exactly |
 | 2026-12-10 | Licences: accept SteelMC's AGPL (public SteelMC servers run open, compatible mods only); never share a built server with others' mods inside; never re-upload mods; no ready-made builds for other people | the licences of the servers and of mods; no exception asked of SteelMC for now |
 | 2026-12 | Panics: keep abort, name the mod; catch_unwind around event handlers later | no SteelMC behaviour change now |
 | 2026-12 | Repositories: one Rust workspace; companion, data, back end, website, creator separate | one person, interfaces still moving |
@@ -196,7 +198,7 @@ of Java mods.
 | **work copy** | the woven SteelMC source that gets compiled (`steel-work`) |
 | **look-alike** | the vanilla block or item a vanilla client sees in place of a modded one |
 | **profile** | which kind of client bytes are encoded for: Vanilla or Companion |
-| **companion mod** | Weld's Fabric client mod that lets clients know modded content |
+| **companion mod** | Weld's Fabric client mod that lets clients know modded content; named **Weld Client** |
 | **state id** | the number of one block state (block + property values), sent to clients |
 | **palette** | the per-section list of states a chunk section uses; entries point into it |
 | **WASM mode** | a mod compiled to WebAssembly and loaded without rebuilding the server |

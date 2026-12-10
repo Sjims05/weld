@@ -83,6 +83,22 @@ pub struct LookAlike {
     pub vanilla: Identifier,
 }
 
+/// One modded block or item, as a client needs it to register the same thing (`weld steel world
+/// content` writes these out for Weld Client).
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct ClientEntry {
+    pub kind: Kind,
+    pub id: Identifier,
+    /// The vanilla block or item it starts from (for a block item: the item of its block's `copy_of`).
+    pub copy_of: Identifier,
+    /// What it looks like (its model and textures come from here until mods ship their own).
+    pub looks_like: Identifier,
+    /// The name players see.
+    pub name: String,
+    /// For an item: whether it's the item form of a modded block with the same id.
+    pub block_item: bool,
+}
+
 /// A block a mod registered. Pass it to `block_item`, `block_tag` and (later) behaviours. If its
 /// registration failed, the error is already reported and anything done with it is skipped.
 #[derive(Debug, Clone, Copy)]
@@ -123,6 +139,8 @@ pub struct Registered {
     pub items: Vec<ItemRef>,
     /// What vanilla clients are shown instead of each modded block and item.
     pub look_alikes: Vec<LookAlike>,
+    /// Every modded block and item, in registration order, as a client registers them.
+    pub client: Vec<ClientEntry>,
     /// Renamed blocks and added properties, so old saves still load.
     pub migrations: migrate::Migrations,
 }
@@ -264,7 +282,7 @@ impl<'a> Registrar<'a> {
             self.error(format_args!("\"{}\" already has an item", block.key));
             return ModItem(None);
         }
-        let mut item = Item::from_block(block, TextComponent::plain(name));
+        let mut item = Item::from_block(block, TextComponent::plain(name.clone()));
         Self::copy_components(&mut item, source, shown);
         let item: ItemRef = Box::leak(Box::new(item));
         self.registry.items.register(item);
@@ -274,6 +292,14 @@ impl<'a> Registrar<'a> {
         })));
         self.out.items.push(item);
         self.out.look_alikes.push(LookAlike { kind: Kind::Item, modded: item.key.clone(), vanilla: shown.key.clone() });
+        self.out.client.push(ClientEntry {
+            kind: Kind::Item,
+            id: item.key.clone(),
+            copy_of: source.key.clone(),
+            looks_like: shown.key.clone(),
+            name,
+            block_item: true,
+        });
         ModItem(Some(item))
     }
 
@@ -514,7 +540,15 @@ impl BlockBuilder<'_, '_> {
         let block: BlockRef = Box::leak(Box::new(copy_block(source, key.clone(), config)));
         reg.registry.blocks.register(block);
         reg.out.blocks.push(block);
-        reg.out.look_alikes.push(LookAlike { kind: Kind::Block, modded: key, vanilla: looks_like.key.clone() });
+        reg.out.look_alikes.push(LookAlike { kind: Kind::Block, modded: key.clone(), vanilla: looks_like.key.clone() });
+        reg.out.client.push(ClientEntry {
+            kind: Kind::Block,
+            id: key,
+            copy_of: source.key.clone(),
+            looks_like: looks_like.key.clone(),
+            name: display.clone(),
+            block_item: false,
+        });
         reg.infos.push(BlockInfo { block, name: display, copy_of: source, looks_like });
         ModBlock(Some(reg.infos.len() - 1))
     }
@@ -577,12 +611,20 @@ impl ItemBuilder<'_, '_> {
             return ModItem(None);
         }
         let display = self.display.unwrap_or_else(|| title_case(&self.name));
-        let mut item = Item::new(key.clone(), TextComponent::plain(display), source.craft_remainder.clone());
+        let mut item = Item::new(key.clone(), TextComponent::plain(display.clone()), source.craft_remainder.clone());
         Registrar::copy_components(&mut item, source, shown);
         let item: ItemRef = Box::leak(Box::new(item));
         reg.registry.items.register(item);
         reg.out.items.push(item);
-        reg.out.look_alikes.push(LookAlike { kind: Kind::Item, modded: key, vanilla: shown.key.clone() });
+        reg.out.look_alikes.push(LookAlike { kind: Kind::Item, modded: key.clone(), vanilla: shown.key.clone() });
+        reg.out.client.push(ClientEntry {
+            kind: Kind::Item,
+            id: key,
+            copy_of: source.key.clone(),
+            looks_like: shown.key.clone(),
+            name: display,
+            block_item: false,
+        });
         ModItem(Some(item))
     }
 }

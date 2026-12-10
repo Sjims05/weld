@@ -47,7 +47,7 @@ files run through the Java layer. The app shows one "mod" concept with labels (N
 | Repository | Holds | When |
 |---|---|---|
 | `weld` (exists) | Rust workspace: engine crates, server tool, app back end | now |
-| `weld-companion` | the Fabric client mod | Phase 2 step 3 |
+| `weld-client` | Weld Client, the Fabric client mod (the companion) | Phase 2 step 3 |
 | `weld-data` | mappings, fixes, look-alikes, versioned per SteelMC version; open to pull requests | Phase 3 |
 | `weld-backend`, `weld-site` | services and website | Phase 5 |
 | `weld-creator` | mod creator | when started |

@@ -633,6 +633,17 @@ the server simply sends real ids to every client; the two stage 2 designs below 
 let plain clients in.) A spike comes before stage 2: a Fabric client that
 registers blocks from a server-generated list (B and C), and a quick test of A to know its real cost.
 
+**Spike result (2026-12-10, repo `weld-client`): B works, A doesn't.** Weld Client (Fabric, Minecraft 26.3) reads
+the server's content list (`weld steel world content`: modded blocks and items in registration order, plus vanilla's
+counts) at startup, checks vanilla's counts, and registers each block with the class of its `copy_of` (so the same
+block states) and each item. Joined to a woven SteelMC server sending **real ids**, the example mod's blocks, both
+lamp states and items matched and showed correctly (the look-alikes' models, from static assets in the spike).
+Found on the way: Fabric API's `fabric-registry-sync-v0` is needed (vanilla's registries are locked before mods
+start) and numbers new block states itself; `fabric-resource-loader-v1` is needed for a mod's assets. Registering a
+block after startup (option A) is refused ("This registry can't create intrusive holders"); making it work would
+mean unlocking the registries and rebuilding models, atlases and state tables at runtime, so A is dropped. The two
+stage 2 designs below are moot while plain clients are optional (they'd only matter when an owner allows them).
+
 **Stage 2 alternative for the spike to compare** (round 2): instead of a second encoded variant of each packet, send
 *everyone* the vanilla bytes, and send companion clients an extra custom payload listing (position → real state) for
 each chunk and block update that contains modded blocks; the companion applies it on top.
@@ -736,7 +747,7 @@ on. Steps 1–3 don't change; they're server-side and needed either way.
      the item hooks in steel-registry; one region test per kind.
    - ✅ **3c:** a running-server test of an unloaded chunk: retries, neighbours still being generated, a player whose
      saved position is in it; plus `weld steel world discard-chunk`, the way out.
-4. **The companion spike** (section 3): a Fabric client that registers blocks and items from a server's content
+4. ✅ **The companion spike** (section 3): a Fabric client that registers blocks and items from a server's content
    list at startup (option B, installed before launch; option C, download then restart), and a quick test of
    option A to know its real cost. Decides how the launcher installs a server's content.
 5. **The companion mod v1 and "require the companion"**: the `weld:hello` handshake checks the client has exactly
