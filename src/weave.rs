@@ -41,6 +41,42 @@ fn norm(file: &str) -> String {
     file.replace('\\', "/")
 }
 
+/// The rank of the mod at `index` in load order; its injections take the ranks just after it.
+fn mod_rank(index: usize) -> usize {
+    (index + 1) * 10_000
+}
+
+/// The Rust name of the crate `file` belongs to: the package name in the nearest `Cargo.toml`
+/// above it that has a `[package]`, with `-` as `_`.
+fn crate_name(root: &Path, file: &str) -> Result<String> {
+    let mut dir = Path::new(file).parent();
+    while let Some(d) = dir {
+        let manifest = root.join(d).join("Cargo.toml");
+        if let Ok(text) = fs::read_to_string(&manifest) {
+            let doc: toml::Table = toml::from_str(&text).with_context(|| format!("parsing {}", manifest.display()))?;
+            if let Some(name) = doc.get("package").and_then(|p| p.get("name")).and_then(|n| n.as_str()) {
+                return Ok(name.replace('-', "_"));
+            }
+        }
+        dir = d.parent();
+    }
+    bail!("no crate found for {file}")
+}
+
+/// How the woven code calls a mod's hook. A bare name is the mod's own function; a path (`a::b`) is
+/// used as written, except that a path into the crate being edited starts with `crate::`, since a
+/// crate can't name itself.
+fn hook_path(hook: &str, mods_path: &str, mod_id: &str, own_crate: &str) -> String {
+    if !hook.contains("::") {
+        return format!("{mods_path}::{mod_id}::{hook}");
+    }
+    let hook = hook.trim_start_matches("::");
+    match hook.split_once("::") {
+        Some((first, rest)) if first == own_crate => format!("crate::{rest}"),
+        _ => hook.to_string(),
+    }
+}
+
 pub fn weave(upstream: &Path, server: &Server, mods: &[Mod]) -> Result<Woven> {
     let mut sources = Sources { root: upstream, files: HashMap::new() };
     let mut edits: BTreeMap<String, Vec<Edit>> = BTreeMap::new();
@@ -59,18 +95,22 @@ pub fn weave(upstream: &Path, server: &Server, mods: &[Mod]) -> Result<Woven> {
     }
 
     check_replace_conflicts(mods)?;
-    // Mods rank from 1, in load order: lower ranks end up outermost, so they run first.
+    // Mods rank from 1, in load order: lower ranks end up outermost, so they run first. Within a mod,
+    // each injection gets its own rank too, so two of them on the same spot nest properly (the one
+    // listed first is outer).
     for (i, m) in mods.iter().enumerate() {
-        let rank = i + 1;
-        for inj in &m.manifest.inject {
+        let rank = mod_rank(i);
+        for (j, inj) in m.manifest.inject.iter().enumerate() {
             let file = norm(&inj.file);
             let (text, ast) = sources.get(&file).with_context(|| format!("mod `{}`", m.id()))?;
             let mods_path = server.mods_path_from(&file);
+            let own_crate = crate_name(upstream, &file)?;
             let hook = Hook {
                 inj,
-                path: format!("{mods_path}::{}::{}", m.id(), inj.hook),
-                helpers: mods_path,
-                rank,
+                path: hook_path(&inj.hook, &mods_path, m.id(), &own_crate),
+                // The generated `tail` helpers live in the core crate; elsewhere they're defined in place.
+                helpers: if server.in_core(&file) { mods_path } else { String::new() },
+                rank: rank + j,
                 owner: format!("mod `{}` ({} on `{}`)", m.id(), inj.at.name(), inj.target),
             };
             let new = inject::edits(text, ast, &hook)
@@ -102,7 +142,7 @@ pub fn weave(upstream: &Path, server: &Server, mods: &[Mod]) -> Result<Woven> {
             if let Some(other) = list.iter().find(|x| x.field.name == f.name) {
                 bail!("mods `{}` and `{}` both add field `{}` to `{}`", other.mod_id, m.id(), f.name, f.target);
             }
-            list.push(NewField { field: f, mod_id: m.id(), rank: i + 1 });
+            list.push(NewField { field: f, mod_id: m.id(), rank: mod_rank(i) });
         }
     }
     if !fields.is_empty() {
@@ -186,4 +226,30 @@ fn rust_files(root: &Path) -> Result<Vec<(String, String)>> {
         }
     }
     Ok(out)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn hook_paths() {
+        assert_eq!(hook_path("tick", "crate::mods", "food", "steel_core"), "crate::mods::food::tick");
+        assert_eq!(hook_path("tick", "::steel_core::mods", "food", "steel"), "::steel_core::mods::food::tick");
+        // A full path into the edited crate itself becomes `crate::`; others stay as written.
+        assert_eq!(hook_path("steel_utils::weld::out", "x", "m", "steel_utils"), "crate::weld::out");
+        assert_eq!(hook_path("steel_utils::weld::out", "x", "m", "steel_protocol"), "steel_utils::weld::out");
+        assert_eq!(hook_path("crate::weld::out", "x", "m", "steel_utils"), "crate::weld::out");
+    }
+
+    #[test]
+    fn crate_names_come_from_the_nearest_package() {
+        let root = std::env::temp_dir().join(format!("weld-crate-name-{}", std::process::id()));
+        fs::create_dir_all(root.join("crates/my-lib/src/deep")).unwrap();
+        fs::write(root.join("Cargo.toml"), "[workspace]\nmembers = []\n").unwrap();
+        fs::write(root.join("crates/my-lib/Cargo.toml"), "[package]\nname = \"my-lib\"\n").unwrap();
+        assert_eq!(crate_name(&root, "crates/my-lib/src/deep/x.rs").unwrap(), "my_lib");
+        assert!(crate_name(&root, "nowhere/x.rs").is_err());
+        fs::remove_dir_all(&root).unwrap();
+    }
 }

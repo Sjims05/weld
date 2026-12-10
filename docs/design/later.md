@@ -1,0 +1,143 @@
+# Later phases, open questions, decisions, glossary
+
+Outlines only: each gets the full treatment (today / options / design / budget / bugs / questions) before it is built.
+What's listed here is what is known now, and above all the risks.
+
+---
+
+## WASM build mode (no rebuild for API-only mods)
+
+- **Idea:** a mod that only uses `weld_api` compiles to a WASM component and is loaded by the server at startup, so
+  changing such mods needs no server rebuild. Same source, same API. The manifest declares the mode (`api` or
+  `woven`) and Weld checks it, so a mod never loses its sandbox by accident.
+- **Design sketch:** wasmtime with the component model; `weld_api` defined once as a WIT interface and implemented
+  twice (native calls, and WASM host functions). Handles and values only (already a rule for `weld_api`).
+- **Risks:** call overhead per event (spike: target under 1 µs per call with handles); registration from WASM must
+  happen in the registration window (load WASM mods before `freeze`); memory per mod instance.
+- **Other languages** come with it: anything that compiles to a WASM component.
+
+## Phase 3: mapping table and matcher
+
+- **Mapping format:** Java classes, methods, fields → Rust paths, with landmarks and local variables, versioned per
+  SteelMC commit, in `weld-data`.
+- **Matcher:** suggests matches from call graphs, types and constants; a person approves.
+- **Tracking:** GumTree-style diffs flag mappings when SteelMC changes.
+- **Risks:** vanilla concepts with no Rust counterpart (SteelMC restructures freely); coverage will be partial, so
+  the coverage report matters more than the tool.
+
+## Phase 4: Java compatibility layer
+
+- **Idea:** an embedded JVM (via the `jni` crate) running Fabric Loader; vanilla classes are stand-ins whose methods
+  call Rust through the mapping table; Fabric API implemented natively; mixins translated to Weld injections where
+  possible, otherwise run against the stand-ins.
+- **This is where a critical limit is most likely.** Risks, in order:
+  1. **Call cost:** mods call vanilla methods constantly (`world.getBlockState` in loops). A JNI round trip is
+     tens to hundreds of ns; a mod doing millions per tick won't keep up. Spike first: measure, then decide what must
+     be batched or cached on the Java side.
+  2. **Object identity:** Java mods keep references to `Entity`, `BlockState`, `World` objects and compare them with
+     `==`. Stand-ins must be stable per Rust object (handle tables), and freed when the Rust side drops them.
+  3. **Threads:** world ticks run in parallel on several threads; Java mods assume one server thread. Likely need:
+     serialise all Java calls onto one thread per world or one overall, with the cost that brings.
+  4. **Mixins** that target vanilla bytecode internals have nothing to apply to; the scanner rates them.
+  5. **JVM startup and memory** on top of the Rust server.
+- **Spike before Phase 4** (can run any time): a Rust program embedding a JVM, calling a Java method that calls
+  back into Rust 10 million times, single and multi-threaded.
+
+## Scanner (part of the engine)
+
+Reads a Fabric jar: which vanilla classes, methods and mixin targets it uses, checks them against the mapping table,
+gives a rating (works / partial / won't work) with reasons. Feeds the app's compatibility ratings and the fix
+registry.
+
+## Companion mod (beyond Phase 2)
+
+Handshake and ids in [phase2 §3](phase2.md#3-companion-client-mod-roadmap-step-3-what-steps-1-and-2-must-leave-room-for).
+**The big risk:** Fabric freezes client registries after startup, so adding blocks at join may not be possible. The
+proposed answer is installing the pack's client content before launch from our launcher, with a download-and-restart
+fallback; a spike decides. Later: custom screens, entity models, client halves of native mods, and the client parts
+of Java mods.
+
+## Platform
+
+- **Desktop app:** launcher, mod browser (our `.weld` mods plus Modrinth and CurseForge through their APIs, downloads
+  from their servers; CurseForge only where authors allow third-party downloads), instances and modpacks,
+  compatibility ratings and fixes, remote management of servers.
+- **Server tool:** headless, from today's CLI: build, run, update, back up; an API the desktop app talks to (auth
+  required; open question 10).
+- **Back end:** accounts, ratings, fixes, `.weld` hosting, signing, build service.
+- **Website:** pitch and docs only.
+- **Mod creator:** separate app or optional download inside the app (decided at the platform phase).
+- **Risks:** Modrinth/CurseForge terms (attribution, no re-hosting); build service cost; trust in ready-made builds
+  (signing, reproducible builds).
+
+---
+
+## Open questions (all pages)
+
+| # | Question | Where | Needed by |
+|---|---|---|---|
+| 1 | ~~where to hook mod behaviours~~ answered: after `register_block_behaviors` | phase2 §1 | step 1 |
+| 2 | ~~can `Item` be built `const`~~ no longer matters (`Registrar` builds them) | phase2 §1 | step 1 |
+| 3 | entity types now or after the companion mod | phase2 §1 | step 1 (proposed: after) |
+| 4 | vanilla clients flag modded ids in commands | phase2 §2 | step 4 |
+| 5 | block textures for vanilla clients (state reuse) | phase2 §2 | later |
+| 6 | recipes and loot from data files at runtime, or code only | phase2 §6 | step 5 |
+| 7 | ~~loading unknown items~~ answered: silently dropped, so the safety catch covers it | cross-cutting §3 | before removal checks |
+| 8 | persisting mod data (attachments) | cross-cutting §3 | events (step 2) |
+| 9 | WASM call cost acceptable for events | later | WASM mode |
+| 10 | how the desktop app authenticates to a remote server tool | later | platform |
+| 11 | which Minecraft version HeadlessMC and its launcher support for the real-client test | phase2 §2 | gates step 6 (not step 5) |
+| 12 | how `CAwardStats` is built (filter where); recipes when SteelMC adds them | phase2 §2 | step 4 |
+| 13 | can a Fabric client add blocks from a server list (at join, before launch, or after a restart) | phase2 §3 | the companion spike, before stage 2 |
+| 14 | stage 2: two encoded variants, or vanilla bytes plus an overlay payload for companions | phase2 §3 | the companion spike |
+| 15 | how modded data-driven registry entries (enchantments, songs…) are shown to vanilla clients | phase2 §2 | when mods can add them |
+
+## Decision log
+
+| Date | Decision | Why |
+|---|---|---|
+| 2026-12 | Name: Weld | |
+| 2026-12 | Build-time weaving, no forks, no upstream changes | works with any SteelMC commit; mods survive updates via landmarks |
+| 2026-12 | One native mod format `.weld`, build mode picked by Weld; Fabric jars stay untouched `.jar` | one concept for users; other people's files aren't repackaged |
+| 2026-12 | `weld_api` uses values and handles, no `&mut` internals | WASM-ready, and SteelMC's internals can change underneath |
+| 2026-12 | Registration: hook slot in `init_vanilla_registry`, set before `main` with `ctor` (option D, changed from A in review) | every path that builds the registry gets mod content, so tests can't be flaky; no duplicated SteelMC code |
+| 2026-12 | Translation: thread-local profile + lazy second variant in `EncodedPacket` (option C), vanilla-only first | one place to change instead of ~30; shared bytes stay shared |
+| 2026-12 | Default profile is Vanilla | a mistake shows a look-alike, never disconnects a client |
+| 2026-12 | Modded items sent to vanilla clients carry a full `base_patch` against their look-alike; the `weld:id` marker is merged into `custom_data` | the client otherwise predicts with the look-alike's stack size, food and durability; a stack's own `custom_data` mustn't erase the marker |
+| 2026-12 | Id leaks are caught by tests (canary mod, real headless client, debug decoder); the code-scan audit is only a helper | ids are also computed by callers and sent by name, which no scan finds (review) |
+| 2026-12 | Translation stage 1 has no profile machinery; stage 2 adds it with an explicit profile for chunk sections and block-entity NBT, no "companion online" shortcut | chunks are serialized before the packet encoder runs; the shortcut made caches timing-dependent (review) |
+| 2026-12 | Stage 2 waits for a companion spike; proposed: the launcher installs client content before launch | Fabric can't add blocks to a running client easily (review) |
+| 2026-12 | ~~Unknown names on load stop the server~~ → unknown names at load use SteelMC's non-destructive `Err` path (chunk stays unloaded, disk untouched); unknown items in player data refuse the join; the start check also catches added properties, with `[[migrate]]` defaults | stopping meant a panic in a rayon task: abort without saving and a crash loop (review round 2) |
+| 2026-12 | Events come in two kinds: synchronous "before" hooks that can cancel, queued "after" notifications | a queued event can't cancel (review) |
+| 2026-12 | A mod's build mode is declared in its manifest and checked | an automatic switch would silently drop the sandbox (review) |
+| 2026-12 | Crash attribution through a `CURRENT_MOD` guard at mods' entry points (not `weld_api`'s own per-id hooks) | panic locations point into SteelMC after inlining (review); per-id guards would break the hot-path budget (round 2) |
+| 2026-12 | Builds of mods run sandboxed on the build service; dependencies checked with `cargo-deny` | building runs mods' code (review) |
+| 2026-12 | Look-alike mismatches (hardness, shape, light) are startup warnings; server-driven mining later | the client predicts with the look-alike |
+| 2026-12 | Removed mod with content: refuse start + explicit conversion command, built as a subcommand of the woven server | no silent data loss, no save-format change; reuses SteelMC's own region format code (round 2) |
+| 2026-12 | Save safety is built in Phase 2 step 3, with registration | modded blocks can be saved from then on (round 2) |
+| 2026-12 | No silent `looks_like` default; literal item names | silent stone blocks and raw translation keys in chat (round 2) |
+| 2026-12 | Every planned injection is checked against Weld's real injection kinds | two planned hooks were impossible (`after` passes the return value; `const fn`) (round 2) |
+| 2026-12 | Weld gains tuple-field `read`/`write`, same-crate hook paths, and `tail` helpers in lower crates (G1–G3) | five translation hooks need them (round 3) |
+| 2026-12 | Save safety's load path is proven with a spike, not another paper review | two paper designs in a row were wrong one layer down (rounds 2 and 3) |
+| 2026-12-10 | Load path E as built in the spike: before/after on the decode, a message marker, after on `map_err` in `load_chunk` | proven: unknown block and block-entity type keep the chunk on disk unchanged; SteelMC's corruption tests unchanged |
+| 2026-12-10 | Each injection gets its own rank within its mod | the spike found two injections on one call from one mod didn't nest |
+| 2026-12 | Panics: keep abort, name the mod; catch_unwind around event handlers later | no SteelMC behaviour change now |
+| 2026-12 | Repositories: one Rust workspace; companion, data, back end, website, creator separate | one person, interfaces still moving |
+| 2026-12 | Server hosting in a headless tool, not the desktop app | servers run elsewhere; no UI bloat there |
+
+## Glossary
+
+| Term | Meaning |
+|---|---|
+| **weave** | copy SteelMC into a work copy and apply mods' changes to its source |
+| **injection** | a change at one spot in a SteelMC function (head, tail, before, after, wrap, …) |
+| **landmark** | the call, field or constant an injection is placed at; `count` checks how many there are |
+| **hook** | the mod function an injection calls |
+| **work copy** | the woven SteelMC source that gets compiled (`steel-work`) |
+| **look-alike** | the vanilla block or item a vanilla client sees in place of a modded one |
+| **profile** | which kind of client bytes are encoded for: Vanilla or Companion |
+| **companion mod** | Weld's Fabric client mod that lets clients know modded content |
+| **state id** | the number of one block state (block + property values), sent to clients |
+| **palette** | the per-section list of states a chunk section uses; entries point into it |
+| **WASM mode** | a mod compiled to WebAssembly and loaded without rebuilding the server |
+| **mapping table** | which Rust code stands for each Java (vanilla) class, method and field |

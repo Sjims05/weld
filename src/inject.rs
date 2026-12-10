@@ -200,16 +200,29 @@ fn return_type(sig: &syn::Signature) -> String {
     }
 }
 
+/// The `tail` helpers, defined inside the function when the generated ones can't be reached.
+const LOCAL_HELPERS: &str = " #[allow(dead_code)] #[inline(always)] \
+    fn __weld_sync<R, F: FnOnce() -> R>(f: F) -> F { f } \
+    #[allow(dead_code)] #[inline(always)] \
+    fn __weld_async<R, F: ::core::future::Future<Output = R>>(f: F) -> F { f }";
+
 /// Runs the body in a closure (or async block), so every `return` and `?` lands in one place,
 /// then hands the hook `&mut` to the result.
 fn tail_edits(lines: &LineIndex, f: &FnRef, h: &Hook, has_self: bool) -> Vec<Edit> {
     let ret = return_type(f.sig);
     let start = body_start(lines, f);
     let close = lines.offset(f.block.brace_token.span.close().start());
-    let (open, end) = if f.sig.asyncness.is_some() {
-        (format!(" let mut __weld_r = {}::__weld_async::<{ret}, _>(async {{", h.helpers), "}).await;")
+    // Files outside the core crate may sit in crates below it, which can't reach `crate::mods`:
+    // there the helper is defined right here instead (it only pins the body's type).
+    let (local, prefix) = if h.helpers.is_empty() {
+        (LOCAL_HELPERS, String::new())
     } else {
-        (format!(" let mut __weld_r = {}::__weld_sync::<{ret}, _>(|| {{", h.helpers), "})();")
+        ("", format!("{}::", h.helpers))
+    };
+    let (open, end) = if f.sig.asyncness.is_some() {
+        (format!("{local} let mut __weld_r = {prefix}__weld_async::<{ret}, _>(async {{"), "}).await;")
+    } else {
+        (format!("{local} let mut __weld_r = {prefix}__weld_sync::<{ret}, _>(|| {{"), "})();")
     };
     let self_arg = if has_self { "self, " } else { "" };
     let end = format!("{end} {}({self_arg}&mut __weld_r); __weld_r ", h.path);
@@ -266,7 +279,12 @@ impl Finder<'_> {
     }
 
     fn is_field(&self, f: &syn::ExprField) -> bool {
-        matches!((&self.want, &f.member), (Want::Field(w), syn::Member::Named(n)) if n == w)
+        match (&self.want, &f.member) {
+            (Want::Field(w), syn::Member::Named(n)) => n == w,
+            // Tuple fields: `field = "0"` matches `x.0`.
+            (Want::Field(w), syn::Member::Unnamed(i)) => i.index.to_string() == *w,
+            _ => false,
+        }
     }
 
     fn is_const(&self, lit: &syn::ExprLit, negative: bool) -> bool {
@@ -483,6 +501,8 @@ mod tests {
 
     const SOURCE: &str = r#"
 struct Food { level: f32, timer: i32 }
+struct Id(pub u16);
+impl Id { fn raw(&self) -> u32 { u32::from(self.0) } }
 
 impl Food {
     pub fn tick(&mut self, amount: f32) -> i32 {
@@ -555,6 +575,20 @@ impl Tick for Food { fn tick(&mut self, amount: f32) -> i32 { 0 } }
     }
 
     #[test]
+    fn before_and_after_on_the_same_call_nest() {
+        let before: Injection = toml::from_str(&base("before", "call = \"helper\"")).unwrap();
+        let after: Injection = toml::from_str(&base("after", "call = \"helper\"")).unwrap();
+        let ast = syn::parse_file(SOURCE).unwrap();
+        let hook = |inj, path: &str, rank| Hook { inj, path: path.into(), helpers: "crate::mods".into(), rank, owner: "test".into() };
+        let mut all = edits(SOURCE, &ast, &hook(&before, "m::open", 1)).unwrap();
+        all.extend(edits(SOURCE, &ast, &hook(&after, "m::close", 2)).unwrap());
+        let out = crate::edit::apply(SOURCE, all).unwrap();
+        syn::parse_file(&out).unwrap_or_else(|e| panic!("{e}
+{out}"));
+        assert!(out.contains("{ if let Some(__weld_ret) = m::open(self) { return __weld_ret; } { let mut __weld_v = helper(self.level, 2.5); m::close(self, &mut __weld_v); __weld_v } }"), "{out}");
+    }
+
+    #[test]
     fn wrap_and_arg() {
         let out = weave(&base("wrap", "call = \"other\"\ncount = 2")).unwrap();
         assert!(out.contains("return m::hook(|| self.other(x));"));
@@ -574,6 +608,24 @@ impl Tick for Food { fn tick(&mut self, amount: f32) -> i32 { 0 } }
         assert!(out.contains("self.level = m::hook(self.level.min(20.0) - amount);"));
         let out = weave(&base("write", "field = \"timer\"")).unwrap();
         assert!(out.contains("{ self.timer += 1; self.timer = m::hook(self.timer); };"));
+    }
+
+    #[test]
+    fn tuple_fields() {
+        let out = weave(&base("read", "field = \"0\"").replace("Food::tick", "Id::raw")).unwrap();
+        assert!(out.contains("u32::from(m::hook(self.0))"), "{out}");
+    }
+
+    #[test]
+    fn tail_outside_the_core_defines_its_helper_in_place() {
+        let inj: Injection = toml::from_str(&base("tail", "")).unwrap();
+        let ast = syn::parse_file(SOURCE).unwrap();
+        let hook = Hook { inj: &inj, path: "m::hook".into(), helpers: String::new(), rank: 0, owner: "test".into() };
+        let out = crate::edit::apply(SOURCE, edits(SOURCE, &ast, &hook).unwrap()).unwrap();
+        syn::parse_file(&out).unwrap();
+        assert!(out.contains("fn __weld_sync<R, F: FnOnce() -> R>(f: F) -> F { f }"));
+        assert!(out.contains("let mut __weld_r = __weld_sync::<i32, _>(|| {"), "{out}");
+        assert!(!out.contains("crate::mods"));
     }
 
     #[test]
