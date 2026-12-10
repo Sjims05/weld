@@ -15,15 +15,21 @@
 //!     reg.block_item(ore);
 //!     reg.item("ruby").copy_of("minecraft:diamond").looks_like("minecraft:emerald").register();
 //!     reg.block_tag("minecraft:mineable/pickaxe", ore);
+//!     reg.block_behavior(ore, |block| Box::new(MyOreBehavior { block }));   // optional
 //! }
 //! ```
+//!
+//! Behaviours: a modded block gets SteelMC's `DefaultBlockBehavior` (placed in its default state, nothing
+//! else) unless its mod gives one with `block_behavior`; `copy_of` copies settings, not behaviour. A block item
+//! gets vanilla's `BlockItem` (so it can be placed), an item `DefaultItemBehavior`; `item_behavior` replaces
+//! either.
 //!
 //! Mistakes (an unknown `copy_of`, a name used twice, too many block states, a panic) are collected,
 //! not stopped at one by one: after every mod has run, the server stops with the whole list, each
 //! naming its mod.
 
 use std::panic::{AssertUnwindSafe, catch_unwind};
-use std::sync::OnceLock;
+use std::sync::{Mutex, OnceLock};
 
 use steel_registry::blocks::behavior::BlockConfig;
 use steel_registry::blocks::{Block, BlockRef};
@@ -33,6 +39,19 @@ use steel_registry::sound_types::SoundType;
 use steel_registry::{Registry, RegistryEntry, RegistryExt, TaggedRegistryExt};
 use steel_utils::Identifier;
 use text_components::TextComponent;
+
+use crate::behavior::items::BlockItem;
+use crate::behavior::{BlockBehavior, BlockBehaviorRegistry, ItemBehavior, ItemBehaviorRegistry};
+
+/// Makes a modded block's behaviour, given the block.
+pub type MakeBlockBehavior = Box<dyn FnOnce(BlockRef) -> Box<dyn BlockBehavior> + Send>;
+/// Makes a modded item's behaviour, given the item.
+pub type MakeItemBehavior = Box<dyn FnOnce(ItemRef) -> Box<dyn ItemBehavior> + Send>;
+
+/// Behaviours the mods gave while registering, applied when SteelMC builds its behaviour registries
+/// (after the registry is published). Each names its mod, for errors.
+static PENDING_BLOCK_BEHAVIORS: Mutex<Vec<(&'static str, BlockRef, MakeBlockBehavior)>> = Mutex::new(Vec::new());
+static PENDING_ITEM_BEHAVIORS: Mutex<Vec<(&'static str, ItemRef, MakeItemBehavior)>> = Mutex::new(Vec::new());
 
 /// The highest number of block states the registry can hold: state ids are `u16`, and SteelMC adds
 /// without overflow checks in release builds, so going past it would silently corrupt ids.
@@ -119,6 +138,8 @@ pub struct Registrar<'a> {
     errors: Vec<String>,
     out: Registered,
     infos: Vec<BlockInfo>,
+    block_behaviors: Vec<(&'static str, BlockRef, MakeBlockBehavior)>,
+    item_behaviors: Vec<(&'static str, ItemRef, MakeItemBehavior)>,
 }
 
 impl<'a> Registrar<'a> {
@@ -129,7 +150,15 @@ impl<'a> Registrar<'a> {
             vanilla_items: registry.items.len(),
             ..Registered::default()
         };
-        Self { registry, owner: "", errors: Vec::new(), out, infos: Vec::new() }
+        Self {
+            registry,
+            owner: "",
+            errors: Vec::new(),
+            out,
+            infos: Vec::new(),
+            block_behaviors: Vec::new(),
+            item_behaviors: Vec::new(),
+        }
     }
 
     /// The mod whose `register` is running.
@@ -228,6 +257,9 @@ impl<'a> Registrar<'a> {
         let item: ItemRef = Box::leak(Box::new(item));
         self.registry.items.register(item);
         self.registry.items.register_block_item(block, item);
+        self.item_behaviors.push((self.owner, item, Box::new(|item: ItemRef| -> Box<dyn ItemBehavior> {
+            Box::new(BlockItem::new(item.block.expect("a block item has its block")))
+        })));
         self.out.items.push(item);
         self.out.look_alikes.push(LookAlike { kind: Kind::Item, modded: item.key.clone(), vanilla: shown.key.clone() });
         ModItem(Some(item))
@@ -240,6 +272,28 @@ impl<'a> Registrar<'a> {
         item.components = source.components.clone();
         item.components.set(ITEM_NAME, name);
         item.components.set(ITEM_MODEL, shown.components.get_ref(ITEM_MODEL).cloned());
+    }
+
+    /// Gives one of this mod's blocks its behaviour (what happens when it's placed, used, ticked, ...).
+    /// `make` runs once, when SteelMC builds its behaviour registry.
+    pub fn block_behavior(
+        &mut self,
+        block: ModBlock,
+        make: impl FnOnce(BlockRef) -> Box<dyn BlockBehavior> + Send + 'static,
+    ) {
+        let Some(i) = block.0 else { return };
+        let block = self.infos[i].block;
+        self.block_behaviors.push((self.owner, block, Box::new(make)));
+    }
+
+    /// Gives one of this mod's items its behaviour (for a block item, in place of vanilla's `BlockItem`).
+    pub fn item_behavior(
+        &mut self,
+        item: ModItem,
+        make: impl FnOnce(ItemRef) -> Box<dyn ItemBehavior> + Send + 'static,
+    ) {
+        let Some(item) = item.0 else { return };
+        self.item_behaviors.push((self.owner, item, Box::new(make)));
     }
 
     /// Adds a block to a block tag that already exists (e.g. "minecraft:mineable/pickaxe").
@@ -585,7 +639,38 @@ fn register_all(registry: &mut Registry) {
         let list = reg.errors.iter().map(|e| format!("\n  - {e}")).collect::<String>();
         panic!("Weld: registration failed:{list}");
     }
+    *lock(&PENDING_BLOCK_BEHAVIORS) = std::mem::take(&mut reg.block_behaviors);
+    *lock(&PENDING_ITEM_BEHAVIORS) = std::mem::take(&mut reg.item_behaviors);
     let _ = REGISTERED.set(reg.out);
+}
+
+fn lock<T>(m: &Mutex<T>) -> std::sync::MutexGuard<'_, T> {
+    m.lock().unwrap_or_else(std::sync::PoisonError::into_inner)
+}
+
+/// Makes each behaviour, naming the mod if one panics. Later entries win (a mod's own item behaviour
+/// replaces the automatic `BlockItem`).
+fn make_all<E: Copy, B>(pending: Vec<(&'static str, E, Box<dyn FnOnce(E) -> B + Send>)>, mut set: impl FnMut(E, B)) {
+    for (owner, entry, make) in pending {
+        match catch_unwind(AssertUnwindSafe(|| make(entry))) {
+            Ok(behavior) => set(entry, behavior),
+            Err(payload) => panic!("Weld: mod `{owner}`'s behaviour panicked: {}", panic_message(&*payload)),
+        }
+    }
+}
+
+/// Hook (`arg` on `register_block_behaviors` in `init_behaviors`): adds the mods' block behaviours.
+pub fn block_behaviors(registry: &mut BlockBehaviorRegistry) -> &mut BlockBehaviorRegistry {
+    let pending = std::mem::take(&mut *lock(&PENDING_BLOCK_BEHAVIORS));
+    make_all(pending, |block, behavior| registry.set_behavior(block, behavior));
+    registry
+}
+
+/// Hook (`arg` on `register_item_behaviors` in `init_behaviors`): adds the mods' item behaviours.
+pub fn item_behaviors(registry: &mut ItemBehaviorRegistry) -> &mut ItemBehaviorRegistry {
+    let pending = std::mem::take(&mut *lock(&PENDING_ITEM_BEHAVIORS));
+    make_all(pending, |item, behavior| registry.set_behavior(item, behavior));
+    registry
 }
 
 /// Installs the registration hook before `main`, so every path that builds the registry runs it.

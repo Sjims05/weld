@@ -178,6 +178,18 @@ pub fn __weld_init_behaviors(blocks: &mut BlockBehaviorRegistry) -> &mut BlockBe
   every mistake named, running out of states), vanilla ids unchanged with mods, and an `example_gems` mod (ruby
   ore and ruby) in SteelMC. Not tested in game: a vanilla client can't be sent a modded block until translation
   (step 5).
+- **Status (2026-12-10), part 3 built:** behaviours. Two `arg` injections hand the hooks SteelMC's behaviour
+  registries as `init_behaviors` fills them. Mods call `reg.block_behavior(block, |b| Box::new(...))` and
+  `reg.item_behavior(item, ...)` inside `register`; the makers are kept until the registries are built, and a panic
+  in one names its mod. Found while building:
+  - `copy_of` copies settings, not behaviour: vanilla behaviours are built per block from generated data (diamond
+    ore's experience range), so a copy can't take one over. A modded block gets `DefaultBlockBehavior` unless its
+    mod gives one (vanilla's behaviour types are public, e.g. `DropExperienceBlock`). Copying behaviours too would
+    mean changing SteelMC's build script: an open question for later.
+  - a block item would get `DefaultItemBehavior`, which can't place the block, so `block_item` gives it vanilla's
+    `BlockItem` automatically; `item_behavior` can replace it.
+  Tested: `example_gems` gives its ore `DropExperienceBlock`; with SteelMC's `test-framework` feature its test
+  checks the behaviour types in the real registries.
 - **The state-id limit:** state ids are `u16` (`next_state_id: u16`, `BlockStateId(pub u16)`). Vanilla uses about
   30,000, leaving about 35,000 for all mods together. A block's states multiply (6 boolean properties = 64 states),
   so a big content pack can reach this. Worse, release builds have no overflow checks, so `next_state_id +=

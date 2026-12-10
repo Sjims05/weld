@@ -30,3 +30,23 @@ at = "after"
 call = "Registry::new_vanilla"
 count = 1
 hook = "steel_registry::weld::run_register_hook"
+
+# Behaviours for modded blocks and items: the hooks get SteelMC's behaviour registries as they're filled
+# (before vanilla's own entries, which only touch vanilla blocks and items) and add the mods' ones.
+[[inject]]
+file = "steel-core/src/behavior/mod.rs"
+target = "init_behaviors"
+at = "arg"
+call = "register_block_behaviors"
+arg = 0
+count = 1
+hook = "block_behaviors"
+
+[[inject]]
+file = "steel-core/src/behavior/mod.rs"
+target = "init_behaviors"
+at = "arg"
+call = "register_item_behaviors"
+arg = 0
+count = 1
+hook = "item_behaviors"
