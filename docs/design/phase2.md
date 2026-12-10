@@ -812,7 +812,10 @@ Fabric API 0.169.0+26.3 (bytecode: networking v1 6.4.4, resource loader v1 3.1.3
      Minecraft reads the zip (`FilePackResources`). A pack that breaks the first reload: Minecraft's recovery keeps
      required packs and ends on the title screen without `onGameLoadFinished`, so the marker sets the bundle aside
      (no loop; checked in the bytecode).
-   - **Filling in models**: a second, generated in-memory pack, fixed directly below the bundle, with a definition
+   - **Filling in models** (built 2026-12-10 as **one** pack instead of two: it serves the bundle's own file when
+     there is one and generates the rest, since the order of two fixed packs depends on Minecraft's sorting; names
+     are still merged key by key; only a blockstate file a mod ships for some states loses the per-state merge):
+     a second, generated in-memory pack, fixed directly below the bundle, with a definition
      for every modded entry; the bundle's own files override it (per state for blockstates, per key for names, whole
      file for item definitions). Blockstates: the look-alike's own file when its properties match, otherwise one
      variant for every state, the look-alike's default state's model. Item definitions: the look-alike's. Names: from
@@ -1018,7 +1021,13 @@ on. Steps 1–3 don't change; they're server-side and needed either way.
      client, ready, a download checked against its hash, an early finish, a wrong pong, a second reply, a mismatch,
      an old client, a malformed reply, and a client that stays after the download (dropped at the fresh deadline).
      Not tested: the download's own time limit with a slow reader.
-   - **5d:** Weld Client v1: bundles, startup registration, the pack mixin, the handshake and download.
+   - ✅ **5d:** Weld Client v1 (repo `weld-client`): bundles, startup registration, the pack mixin, the handshake
+     and download. Tested in game against the woven server: a first join downloads and asks for a restart (pending);
+     the restart registers, starts cleanly (active) and joins; ruby ore, both lamps and the items show from
+     generated models; killing the game mid-start twice sets the bundle aside, and the next join is refused with
+     the reason instead of a new download. Not tested yet: `Cached` in game (the fake client covers the server
+     side), another content mod, a bundle that throws partway through registration, a broken texture (5e brings
+     textures).
    - **5e:** the ruby mod: textures, drops, a Flint test and an in-game test **with Weld Client**.
 6. **WebAssembly mods** (later.md, decided 2026-12-10: the normal way to write a mod): first a spike, one WASM mod
    that registers a block and reacts to it being used, measuring the call cost; then Weld's own behaviour API
