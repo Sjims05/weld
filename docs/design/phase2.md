@@ -190,6 +190,22 @@ pub fn __weld_init_behaviors(blocks: &mut BlockBehaviorRegistry) -> &mut BlockBe
     `BlockItem` automatically; `item_behavior` can replace it.
   Tested: `example_gems` gives its ore `DropExperienceBlock`; with SteelMC's `test-framework` feature its test
   checks the behaviour types in the real registries.
+- **Status (2026-12-10), part 4 built:** the content list and the start check (cross-cutting §3, points 1–2), in
+  `weld_api::content`. An `arg` on `resolve_worlds(&resolved_worlds)` in `Server::new_with_commands` keeps the save
+  root, and an `after` on the same call runs the check and sets SteelMC's own `Err` on a problem, so the start
+  stops cleanly before any world loads. `weld-content.toml` at the save root lists each mod (with its version, from
+  a generated `VERSIONS` list), its blocks (properties and values) and items, and their look-alikes; it's a union,
+  written only when the check passes. Problems: a removed mod, block, property, value or item, and a property added
+  to an existing block (until migrations, part 5). Until `remove-mod` exists (3c), the message says to re-add what's
+  missing or, if the world has none of it left, remove its entry from the list (backup first).
+  - Weld's rule for two injections on one call: the earlier one in the manifest is the outer one, so the `after`
+    comes before the `arg` in `weld_api`'s manifest.
+  - Weld's `after` hands the hook `&mut` of the call's result, so the check replaces `Ok` with `Err`.
+  - Not covered yet: block-entity types (mods can't register any yet), and the item and entity checks inside saved
+    data (that's the load path, 3b).
+  Tested: unit tests (round trip, every kind of problem, union, written only on success), and a real debug server:
+  the first start writes the list; a second start with an unknown mod in it stops 0.12 s in with the message, and
+  the list is unchanged.
 - **The state-id limit:** state ids are `u16` (`next_state_id: u16`, `BlockStateId(pub u16)`). Vanilla uses about
   30,000, leaving about 35,000 for all mods together. A block's states multiply (6 boolean properties = 64 states),
   so a big content pack can reach this. Worse, release builds have no overflow checks, so `next_state_id +=

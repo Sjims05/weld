@@ -50,3 +50,23 @@ call = "register_item_behaviors"
 arg = 0
 count = 1
 hook = "item_behaviors"
+
+# The start check (design, cross-cutting §3): before any world loads, the save's content list is compared
+# with this server's content; on a problem the start stops with SteelMC's own clean error. The `after`
+# comes first: an earlier injection is the outer one, and the `arg` sits inside the call it wraps.
+[[inject]]
+file = "steel-core/src/server/mod.rs"
+target = "Server::new_with_commands"
+at = "after"
+call = "resolve_worlds"
+count = 1
+hook = "start_check"
+
+[[inject]]
+file = "steel-core/src/server/mod.rs"
+target = "Server::new_with_commands"
+at = "arg"
+call = "resolve_worlds"
+arg = 0
+count = 1
+hook = "capture_save_root"

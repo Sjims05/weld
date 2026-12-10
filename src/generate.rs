@@ -101,6 +101,11 @@ fn mods_rs(server: &Server, mods: &[Mod]) -> String {
         for m in mods.iter().filter(|m| m.manifest.register) {
             s += &format!("    (\"{0}\", {0}::register),\n", m.id());
         }
+        s += "];\n\n/// Every mod's version, for the content list (`weld_api`).\npub const VERSIONS: &[(&str, &str)] = &[\n";
+        for m in mods {
+            let version = m.manifest.version.as_deref().unwrap_or("");
+            s += &format!("    ({:?}, {:?}),\n", m.id(), version);
+        }
         s += "];\n";
     }
     s += r#"

@@ -104,7 +104,7 @@ fn check_nesting(edits: &[Edit]) -> Result<()> {
             let overlap = inner.0 < outer.1 && outer.0 < inner.1;
             if a.2 != b.2 && overlap && !(outer.0 <= inner.0 && inner.1 <= outer.1) {
                 bail!(
-                    "{} and {} change overlapping code that doesn't nest (for example `wrap` and `before`/`after`                      on the same awaited call); change the load order, the order in the manifest, or drop one",
+                    "{} and {} change overlapping code that doesn't nest (for example `wrap` and `before`/`after` on the same awaited call); change the load order, the order in the manifest, or drop one",
                     outer.3,
                     inner.3
                 );

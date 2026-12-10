@@ -40,6 +40,8 @@ use steel_registry::{Registry, RegistryEntry, RegistryExt, TaggedRegistryExt};
 use steel_utils::Identifier;
 use text_components::TextComponent;
 
+pub mod content;
+
 use crate::behavior::items::BlockItem;
 use crate::behavior::{BlockBehavior, BlockBehaviorRegistry, ItemBehavior, ItemBehaviorRegistry};
 
@@ -656,6 +658,31 @@ fn make_all<E: Copy, B>(pending: Vec<(&'static str, E, Box<dyn FnOnce(E) -> B + 
             Ok(behavior) => set(entry, behavior),
             Err(payload) => panic!("Weld: mod `{owner}`'s behaviour panicked: {}", panic_message(&*payload)),
         }
+    }
+}
+
+/// Hook (`arg` on `resolve_worlds` in `Server::new_with_commands`): remembers the save root for the
+/// start check.
+pub fn capture_save_root(worlds: &crate::config::ResolvedWorldsConfig) -> &crate::config::ResolvedWorldsConfig {
+    *lock(&content::SAVE_ROOT) = Some(worlds.save_path.clone());
+    worlds
+}
+
+/// Hook (`after` the same call): the start check. Before any world loads, compares the save's content
+/// list with this server's content, and turns the result into SteelMC's own clean start error on any
+/// problem.
+pub fn start_check<T>(result: &mut Result<T, String>) {
+    if result.is_err() {
+        return;
+    }
+    let Some(root) = lock(&content::SAVE_ROOT).take() else { return };
+    let outcome = match registered() {
+        Some(registered) => content::check(&root, registered, super::VERSIONS),
+        None => Err("Weld: the registry wasn't built through Weld's hook, so the start check can't run".to_owned()),
+    };
+    match outcome {
+        Ok(()) => log::info!("[Weld API] start check passed ({})", root.join(content::FILE).display()),
+        Err(message) => *result = Err(message),
     }
 }
 
