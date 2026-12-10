@@ -264,6 +264,9 @@ in …" log line, with and without the example mod.
 
 ## 2. Client translation (the look-alike fallback, roadmap step 4)
 
+> **2026-12-10:** optional now. Modded servers require the companion by default, and companion clients get the real
+> ids (see the build order). This section applies to servers whose owners let plain clients join.
+
 A vanilla client only knows vanilla's numbered blocks, states and items, and **disconnects on an id it doesn't
 know**. Every id the server sends must be translated for it. The server itself never sees translated data.
 
@@ -597,7 +600,9 @@ states or models from a list the server sends after resources are loaded. Option
 | **B. Install before launch** | our launcher knows the server's pack, so it installs the pack's client content (a generated client mod or data plus resource pack) before starting the game | normal Fabric registration at startup, nothing unusual at runtime | only for players using our launcher; switching servers with other packs means a restart |
 | C. Download, then restart | the companion fetches the content on first join and asks for a restart | works without our launcher | a restart the first time |
 
-**Proposed: B, with C as the fallback for other launchers.** A spike comes before stage 2: a Fabric client that
+**Proposed: B, with C as the fallback for other launchers.** (2026-12-10: the companion is the default, so with B
+the server simply sends real ids to every client; the two stage 2 designs below only matter for servers that also
+let plain clients in.) A spike comes before stage 2: a Fabric client that
 registers blocks from a server-generated list (B and C), and a quick test of A to know its real cost.
 
 **Stage 2 alternative for the spike to compare** (round 2): instead of a second encoded variant of each packet, send
@@ -684,27 +689,43 @@ A ruby ore block and a ruby item, built only on `weld_api`.
 
 ## Build order
 
-1. ✅ No-mods check and the chunk-encoding bench (README "safety nets"): `weld steel check`; first run clean with no mods, and only expected failures with them.
+**Changed 2026-12-10: the companion is the default.** Players are expected to join modded servers with the
+companion (installed by the launcher, Fabric underneath), not with plain clients. So a modded server requires it by
+default: a plain client gets a clean message with an install link. With the server's content installed before
+launch (section 3, option B), the client registers the same blocks and items in the same order, so the server sends
+the **real** ids and no translation is needed at all. Translation for plain clients (section 2: look-alikes,
+Polymer-style textures, vanilla GUI tricks) becomes an optional, later feature for owners who turn plain clients
+on. Steps 1–3 don't change; they're server-side and needed either way.
+
+1. ✅ No-mods check and the chunk-encoding bench (README "safety nets"): `weld steel check`; first run clean with no
+   mods, and only expected failures with them.
 2. ✅ Weld: `[[insert]]` and full-path hooks, with the first inserted module, `steel_utils::weld`, which holds the
    decode scope (cross-cutting §3) so every crate's hooks can reach it.
-3. Registration and save safety (cross-cutting §3), because modded blocks can be saved from here on. Split in
-   three (round 4), each with its own tests:
-   - **3a:** the registration hook and `weld_api::Registrar` for blocks and items (unit tests for ids); the content
-     list; the start check (removed *and* added properties); migrations.
+3. Registration and save safety (cross-cutting §3), because modded blocks can be saved from here on:
+   - ✅ **3a:** the registration hook and `weld_api::Registrar` for blocks and items; behaviours; the content list;
+     the start check; migrations.
    - **3b:** the load path: the name check before the decode, the scope in `steel_utils::weld`, and the
      silent-drop hooks for block entities, items (in steel-registry), entities and scheduled ticks; one
      spike-style region test per kind.
    - **3c:** a running-server test of an unloaded chunk: retries, neighbours still being generated, a player whose
      saved position is in it; plus `weld steel world discard-chunk`, the way out.
-4. The canary mod and the debug decoder, so leaks show up from the first translation. The headless-client test is
-   built alongside, but only **gates step 6**, since it depends on HeadlessMC supporting this Minecraft version
-   (open question 11).
-5. Translation stage 1 (always vanilla, no profile): every site in the tables (numbers, names, NBT, caller-computed),
-   palette width, items out (with `base_patch` and the marker merge) and in, hashed stacks, tags, stats; the
-   look-alike checks (2b). The audit command as a helper.
-6. The ruby mod, its Flint test, the bench, the headless-client test, and an in-game test.
-7. Events (step 2), with "before" and "after" kinds.
-8. The companion spike (section 3), which also compares the stage 2 designs; then the companion mod (step 3) and
-   translation stage 2, shaped by the spike.
+4. **The companion spike** (section 3): a Fabric client that registers blocks and items from a server's content
+   list at startup (option B, installed before launch; option C, download then restart), and a quick test of
+   option A to know its real cost. Decides how the launcher installs a server's content.
+5. **The companion mod v1 and "require the companion"**: the `weld:hello` handshake checks the client has exactly
+   the server's content (same list, same order) before play; plain clients get the install message; the server
+   sends real ids. The ruby mod (section 7) with its Flint test and an in-game test **with the companion**.
+6. Events (step 2), with "before" and "after" kinds.
+7. **Client-side mod code**, a design round of its own: how a mod's client part (screens, HUDs, models, client
+   physics) is written. First data-driven (the server describes blocks, models and screens; the companion draws
+   them), then the goal: **Rust compiled to WebAssembly, run inside the companion** (one language for both sides,
+   sandboxed on the client).
+8. Optional, for servers that allow plain clients: translation stage 1 (section 2) with the canary mod and the
+   debug decoder, Polymer-style block textures, and vanilla GUI and HUD tricks.
+
+Also planned, outside the numbered steps: dimensions and biomes through `Registrar` (they're synced to clients at
+join, so they need no client code); a movement-settings check in `Registrar` (friction, speed and jump factors and
+collision that differ from the look-alike make plain clients rubber-band; companion clients know the real block);
+singleplayer through the launcher (later.md).
 
 Every row of every bug table above maps to one of these steps; the test is written in that step.

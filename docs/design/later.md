@@ -49,6 +49,36 @@ Reads a Fabric jar: which vanilla classes, methods and mixin targets it uses, ch
 gives a rating (works / partial / won't work) with reasons. Feeds the app's compatibility ratings and the fix
 registry.
 
+## Singleplayer
+
+The Rust servers are standalone programs, so they can't *be* the server built into the Minecraft client, but the
+companion can put one in its place (decided 2026-12-10, replacing a launcher-only workaround):
+
+- The companion takes over the client's own singleplayer: opening or creating a world from the normal in-game list
+  starts the woven server for that world's pack as a separate process (listening only on `127.0.0.1`, offline mode)
+  and connects to it, where Minecraft would start its built-in server. The world list, "Create world", pause and
+  "Open to LAN" keep working; a server crash doesn't take the game down.
+- Pausing: the companion tells the server when the only player opens the pause menu, and a Weld hook stops the tick.
+- A loader of our own isn't needed for this: the loader's core (patching Minecraft's Java code as it loads) only
+  works in Java, which is what Fabric already does. Rust runs on the client inside the companion (WebAssembly, or
+  native libraries through JNI).
+
+## Mods that span client and server
+
+One package per mod: a `.weld` holds the server part (Rust, woven) and the client part (data first; later Rust
+compiled to WebAssembly). The companion is the only `.jar`, installed once; the launcher unpacks each mod's client
+part for it. An author who wants all of Java on the client can still ship a Fabric jar on the side.
+
+## When builds happen
+
+- A build is per **pack** (the whole mod set), not per mod: all mods are woven into one tree and compiled once.
+- The app builds in the background as soon as a pack changes (a mod added, removed or updated), never when the
+  game starts. The first build of a pack is about one full release build (10–15 min today, more for big mods);
+  later changes rebuild mostly `steel-core` and the final link.
+- Ways to make it shorter: a faster build profile for singleplayer (thin LTO, more code units), shared compiler
+  caches, the WASM mode (API-only mods need no rebuild), and ready-made builds where the licences allow it
+  (cross-cutting §10).
+
 ## Companion mod (beyond Phase 2)
 
 Handshake and ids in [phase2 §3](phase2.md#3-companion-client-mod-roadmap-step-3-what-steps-1-and-2-must-leave-room-for).
@@ -131,6 +161,10 @@ of Java mods.
 | 2026-12-10 | SteelMC is pinned by commit in `weld.toml` | the GitHub check needs to fetch exactly what Weld is built against |
 | 2026-12-10 | The check reuses upstream's test results but reruns its benches every time | timings from another GitHub machine compared 15–25 % off |
 | 2026-12-10 | Benches run in turns, each modded run compared with the upstream runs around it | one upstream measurement at the start still showed 8–10 % drift on the same machine |
+| 2026-12-10 | The "with mods" bench slowdown (~3–5 %) is code layout, not a mod's cost | benching mod subsets: the compressed bench moved with mods that never touch it; no subset explains the uncompressed one |
+| 2026-12-10 | The companion is the default: modded servers require it, plain clients get an install message; translation for plain clients becomes optional | players join modded servers with a modded client anyway; with content installed before launch the server sends real ids |
+| 2026-12-10 | The client loader is Fabric, hidden by the launcher; no loader of our own | a loader means remapping, runtime patching and an update for every Minecraft release; Fabric already does it |
+| 2026-12-10 | Mods' client parts: data-driven first, then Rust compiled to WebAssembly inside the companion (the goal) | one language for both sides, sandboxed on the client |
 | 2026-12-10 | Licences: accept SteelMC's AGPL (public SteelMC servers run open, compatible mods only); never share a built server with others' mods inside; never re-upload mods; no ready-made builds for other people | the licences of the servers and of mods; no exception asked of SteelMC for now |
 | 2026-12 | Panics: keep abort, name the mod; catch_unwind around event handlers later | no SteelMC behaviour change now |
 | 2026-12 | Repositories: one Rust workspace; companion, data, back end, website, creator separate | one person, interfaces still moving |

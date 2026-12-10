@@ -296,6 +296,9 @@ SteelMC's code means no second implementation of its format:
 
 ## 7. The vanilla-client path in full
 
+> **2026-12-10:** this table is for plain clients, now optional: modded servers require the companion by default
+> (phase2 build order).
+
 | Thing | How vanilla clients get it |
 |---|---|
 | blocks | look-alike states (phase2 §2) |
