@@ -10,6 +10,7 @@
 //!    files whose content changed so cargo's incremental build stays fast,
 //! 4. optionally runs cargo or the mods' tests in the work copy.
 
+mod check;
 mod config;
 mod edit;
 mod generate;
@@ -26,12 +27,17 @@ use std::time::Instant;
 
 use config::{Config, Mod, Server};
 
-const USAGE: &str = "usage: weld <server> [patch [--full] | cargo <args> | test]
+const USAGE: &str = "usage: weld <server> [patch [--full] | cargo <args> | test | check]
 
   patch        weave the mods into the work copy (the default)
   --full       compare every file again instead of trusting the last run
   cargo <args> weave, then run cargo in the work copy (e.g. `cargo build --release`)
-  test         weave, then run the mods' unit tests and their Flint tests";
+  test         weave, then run the mods' unit tests and their Flint tests
+  check        the server's own tests and benches, woven with the mods vs plain upstream, in a copy
+               of its own (development can go on meanwhile; see check/<server>/harness.toml).
+               Plain upstream's results are saved and reused until upstream changes.
+    --weld     also the no-mods pass (after a change to Weld's weaving)
+    --full     every pass, upstream again too";
 
 fn main() -> Result<()> {
     let args: Vec<String> = std::env::args().skip(1).collect();
@@ -74,6 +80,11 @@ fn main() -> Result<()> {
         None | Some("patch" | "--full") => Ok(()),
         Some("cargo") => exit_with(cargo(&work).args(&args[2..])),
         Some("test") => test(server, &upstream, &work, &mods),
+        Some("check") => {
+            let check_work = root.join(server.check_work.clone().unwrap_or_else(|| format!("{}-check", server.work.display()).into()));
+            let opts = check::Options { full: args.iter().any(|a| a == "--full"), weld: args.iter().any(|a| a == "--weld") };
+            check::run(name, server, &root, &upstream, &check_work, &mods, &opts)
+        }
         Some(other) => bail!("unknown command `{other}`\n\n{USAGE}"),
     }
 }

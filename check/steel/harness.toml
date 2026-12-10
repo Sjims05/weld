@@ -1,0 +1,32 @@
+# The harness for `weld steel check` (design README, "safety nets"). Everything here is added the same
+# way in all three passes (plain SteelMC, woven without mods, woven with mods), so it can't make a
+# difference between them. A normal `weld steel patch` never adds it.
+
+# The chunk-encoding bench loads real chunks from this world: copied once into check/steel/world/
+# (not in git), so every check measures the same chunks even as the world is played.
+world = "steel-run/saves/minecraft/worlds/overworld/region"
+
+[files]
+# A child module of `chunk_sender`, so it can build a `PreparedChunk` (its `readiness` is private).
+"steel-core/src/player/weld_check.rs" = "weld_check.rs"
+"steel-core/benches/weld_chunk_encode.rs" = "chunk_encode.rs"
+
+[append]
+"steel-core/src/player/chunk_sender.rs" = '''
+#[cfg(feature = "benchmark-support")]
+#[path = "weld_check.rs"]
+pub mod weld_check;
+'''
+"steel-core/Cargo.toml" = '''
+[[bench]]
+name = "weld_chunk_encode"
+harness = false
+required-features = ["benchmark-support"]
+'''
+
+[[bench]]
+cargo = ["bench", "-p", "steel-core", "--features", "benchmark-support", "--bench", "weld_chunk_encode"]
+# Compression is a library Weld never touches, yet it moved +1 % with no mods and +3 % with them (repeatably):
+# link-time optimisation re-places code whenever anything changes. So it's shown, but only the uncompressed
+# encoding (SteelMC's own encoder, which translation will hook) can fail the check.
+informational = ["weld/chunk_encode/compressed"]

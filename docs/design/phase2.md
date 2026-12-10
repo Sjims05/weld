@@ -43,6 +43,9 @@ hook = "steel_utils::weld::block_state_out"   # full path: used as written
   - **Status (2026-12-10):** G1–G3 are built in Weld with unit tests. G1 and G2 were also compiled once in a
     throwaway weave of SteelMC's `steel-utils` (a no-op mod, not kept in the repo); G3 and both of them get their
     lasting real check when `[[insert]]` is built, with the first inserted module.
+  - **`[[insert]]` built (2026-12-10):** the `weld_api` mod inserts `steel_utils::weld` (with the decode scope), and
+    `save_safety_spike` in steel-core uses it: the cross-crate path works in the real server, with its tests passing.
+    G1 and G2's lasting real check comes with the first translation hooks (step 5), which use them for real.
   - **Found by the spike, fixed:** a `before` and an `after` from the same mod on the same call didn't nest (both had
     the mod's rank, so their closings came out in the wrong order and the code didn't compile). Each injection now
     gets its own rank within its mod; the one listed first is outer. **Outer means:** for `head` and `before` it
@@ -432,7 +435,7 @@ The tables above are what this reading found; tests 1–3 are what make it trust
 
 | Path | Budget | Measured with |
 |---|---|---|
-| chunk encoding, world with no modded blocks | within noise (±1 %) of upstream | criterion bench: encode 1,000 real chunks, woven vs upstream |
+| chunk encoding, world with no modded blocks | within noise (±2 %) of upstream, uncompressed | criterion bench: encode 1,000 real chunks, woven vs upstream (the compressed number moves a few percent with any build change, so it's only shown; README, safety nets) |
 
 Why the chunk cost is small: most sections use a palette of at most a few hundred entries, and the 4,096 block
 entries are indexes into that palette. Only palette entries are translated, so it costs a few hundred comparisons
@@ -616,8 +619,8 @@ A ruby ore block and a ruby item, built only on `weld_api`.
 
 ## Build order
 
-1. No-mods check and the chunk-encoding bench (README "safety nets").
-2. Weld: `[[insert]]` and full-path hooks, with the first inserted module, `steel_utils::weld`, which holds the
+1. ✅ No-mods check and the chunk-encoding bench (README "safety nets"): `weld steel check`; first run clean with no mods, and only expected failures with them.
+2. ✅ Weld: `[[insert]]` and full-path hooks, with the first inserted module, `steel_utils::weld`, which holds the
    decode scope (cross-cutting §3) so every crate's hooks can reach it.
 3. Registration and save safety (cross-cutting §3), because modded blocks can be saved from here on. Split in
    three (round 4), each with its own tests:

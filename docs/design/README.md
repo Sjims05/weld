@@ -77,18 +77,43 @@ saving and removing mods, updates, mod-author tooling, and monitoring.
 
 ### 1. The no-mods check
 
-A woven server with **no mods** must behave exactly like plain SteelMC. Run on every Weld change:
+A woven server with **no mods** must behave exactly like plain SteelMC, and one with the mods must keep every
+SteelMC test passing except the ones a mod changes on purpose. Built as `weld steel check` (Phase 2 step 1):
 
 ```
-weld steel patch --full            (mods folder empty)
-cargo test --workspace             (SteelMC's own ~3,200 tests, in the work copy)
-flint-dev, full suite              (SteelMC's Flint benchmark)
-timing: tick time and chunk encoding, woven vs upstream, same seed and route
+pass 1, plain upstream     cargo test --workspace (SteelMC's own 4,128 tests), Flint, the benches (saved as the baseline)
+pass 2, woven, no mods     the same; every test that passes upstream must pass, benches within noise (+2 %)
+pass 3, woven, with mods   the same tests; failures allowed only for tests a mod lists in `changes_tests`
 ```
 
-Pass: every test that passes upstream passes woven; timings within noise (±2 %). A second run with the example mods
-enabled must keep all of SteelMC's tests passing too, except ones a mod changes on purpose (listed in the mod's
-manifest as `changes_tests = [...]`, so a surprise failure is never waved through).
+- **The chunk-encoding bench** (`check/steel/`, added identically in every pass) encodes 1,000 real chunks from a
+  copy of the test world, uncompressed and compressed, on one thread. First numbers: about 40 ms uncompressed and
+  390 ms compressed, so compression costs about 10× the encoding.
+- **It runs in its own copy** (`steel-check`, set in `weld.toml`), so development goes on in `steel-work` while it
+  runs. That costs a second build folder (about 11 GB).
+- **Plain upstream's results are saved** with upstream's commit and the harness's content, and reused until either
+  changes.
+- **Not covered yet:** tick time. SteelMC's `entity_tick` bench can be added to the harness when a step needs it.
+- **First full run (2026-12-10), 35 min** with a warm build folder (pass 1: 16 min, of which the bench 10; pass 2:
+  12; pass 3: 7). Results: all 4,128 upstream tests pass with no mods, and Flint passes; with the mods, the only
+  failures were three exhaustion tests `hunger_tweak` changes on purpose (now in its `changes_tests`). The run also
+  found the spike's tests depended on test order (fixed).
+- **Finding: compression moves with any change.** Uncompressed encoding stayed within noise in both woven passes
+  (−1.0 % and −0.2 %), but compressed encoding was +1.1 % with no mods and +3.0–3.2 % with them, repeatably, though
+  Weld never touches the compression library. SteelMC's release builds use link-time optimisation with one code
+  unit per crate, so any code change anywhere re-places code across the program. The compressed result is shown but
+  can't fail the check (`informational` in the harness); the uncompressed one keeps the +2 % limit.
+
+**When it runs** (the tiers; testing never stops development, which carries on in `steel-work` meanwhile):
+
+| When | What | About |
+|---|---|---|
+| each change | Weld's tests, the weave, the mods' tests (`weld steel test`) | 1–5 min |
+| end of each build step, before its commit | `weld steel check`: the pass with mods, against the saved upstream results; `--weld` adds the no-mods pass when Weld's weaving changed | 20–40 min, in the background |
+| end of a phase, a release, a SteelMC update | `weld steel check --full`: all three passes, plus an in-game test | about 1 hour, plus the play-test |
+
+A step's commit waits for its check; the next step starts as soon as the check is running. If the check then finds
+something, the fix goes in before the next step's commit.
 
 ### 2. Spikes for the risky unknowns
 

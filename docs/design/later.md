@@ -126,6 +126,7 @@ of Java mods.
 | 2026-12-10 | Step 3 split into 3a (registration, start check), 3b (load path per drop kind), 3c (running server, `discard-chunk`) | round 4: one step held too much, and an unloaded chunk needs a way out |
 | 2026-12-10 | Injection order stays the order in the manifest (no `order` field) | simpler; reordering a manifest is a visible change, and "outer" is defined per kind |
 | 2026-12-10 | Round 4 verdict: ready to build steps 1–2; no further paper round | the remaining risks are settled by building and testing |
+| 2026-12-10 | The no-mods check runs in tiers (each change / each step / each phase), in its own copy, with upstream's results saved | a full check takes about an hour; development carries on while it runs |
 | 2026-12 | Panics: keep abort, name the mod; catch_unwind around event handlers later | no SteelMC behaviour change now |
 | 2026-12 | Repositories: one Rust workspace; companion, data, back end, website, creator separate | one person, interfaces still moving |
 | 2026-12 | Server hosting in a headless tool, not the desktop app | servers run elsewhere; no UI bloat there |

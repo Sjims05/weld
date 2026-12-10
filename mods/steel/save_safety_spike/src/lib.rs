@@ -3,13 +3,14 @@
 //! SteelMC deletes and regenerates any chunk whose decode fails, and silently skips block entities of
 //! unknown types. Here a decode that meets a name the registry doesn't know fails with a marked error
 //! instead, and `load_chunk` returns that as `Err`, which SteelMC's chunk holder treats as "don't
-//! overwrite saved data".
+//! overwrite saved data". The decode scope lives in `steel_utils::weld` (the `weld_api` mod), so
+//! hooks in every crate can reach it.
 
-use std::cell::RefCell;
 use std::fmt::Display;
 use std::io;
 
 use steel_registry::{REGISTRY, RegistryExt as _};
+use steel_utils::weld::decode_scope;
 use steel_utils::{BlockPos, BlockStateId};
 
 use crate::chunk_saver::PersistentBlockEntity;
@@ -22,20 +23,15 @@ pub const MARKER: &str = "weld: unknown content";
 const UNKNOWN_NAME_ERRORS: [&str; 3] =
     ["unresolvable block state", "unknown biome", "noncanonical block state"];
 
-thread_local! {
-    /// `Some` while a chunk is being decoded on this thread: the unknown names met so far.
-    static SCOPE: RefCell<Option<Vec<String>>> = const { RefCell::new(None) };
-}
-
 /// `before` the decode: open the scope. Returning `None` lets the decode run.
 pub fn open_scope<R>() -> Option<R> {
-    SCOPE.with(|s| *s.borrow_mut() = Some(Vec::new()));
+    decode_scope::open();
     None
 }
 
 /// `after` the decode: close the scope and mark the result if anything unknown was met.
 pub fn close_scope<T>(result: &mut io::Result<T>) {
-    let silent = SCOPE.with(|s| s.borrow_mut().take()).unwrap_or_default();
+    let silent = decode_scope::close();
     let unknown = match result {
         Err(e) => {
             let text = e.to_string();
@@ -71,11 +67,7 @@ pub fn note_block_entity<L, R>(
     if let Some(key) = &persistent.entity_type
         && REGISTRY.block_entity_types.by_key(key).is_none()
     {
-        SCOPE.with(|s| {
-            if let Some(names) = s.borrow_mut().as_mut() {
-                names.push(format!("block entity type {key}"));
-            }
-        });
+        decode_scope::note(|| format!("block entity type {key}"));
     }
     None
 }
@@ -98,6 +90,7 @@ mod tests {
     }
 
     fn empty_chunk(pos: ChunkPos) -> PreparedChunkSave {
+        init_globals(); // an empty section names the default biome, so the registry must exist first
         let sections = Sections::from_owned(vec![ChunkSection::new_empty()].into_boxed_slice());
         let chunk = Chunk::new(sections, pos, 0, 16, Weak::new());
         ChunkStorage::prepare_chunk_save(&chunk, ChunkStatus::Empty, &[], true)

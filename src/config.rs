@@ -28,6 +28,10 @@ pub struct Server {
     /// Cargo arguments that run the server's Flint tests (`weld <server> test`), if it has them.
     #[serde(default)]
     pub flint: Option<Vec<String>>,
+    /// The copy `weld <server> check` builds and tests in, so the work copy stays free meanwhile.
+    /// Default: the work copy's name plus `-check`.
+    #[serde(default)]
+    pub check_work: Option<PathBuf>,
 }
 
 impl Server {
@@ -80,6 +84,12 @@ pub struct Manifest {
     pub widen: Vec<Widen>,
     #[serde(default)]
     pub derive: Vec<Derive>,
+    #[serde(default)]
+    pub insert: Vec<Insert>,
+    /// SteelMC tests this mod makes fail on purpose (test paths as cargo prints them, or their end),
+    /// so `weld <server> check` doesn't count them as broken.
+    #[serde(default)]
+    pub changes_tests: Vec<String>,
 }
 
 fn yes() -> bool {
@@ -170,6 +180,20 @@ impl Injection {
         }
         Ok(())
     }
+}
+
+/// A module of the mod's own, added to another crate of the server (one below the core crate, which
+/// can't reach the mods), so hooks there can call it with a full path.
+#[derive(Deserialize, Clone)]
+#[serde(deny_unknown_fields)]
+pub struct Insert {
+    /// The crate's package name in the server workspace, like `steel-utils`.
+    #[serde(rename = "crate")]
+    pub krate: String,
+    /// The module's name: it becomes `<crate>::<module>`.
+    pub module: String,
+    /// The module's source, a file in the mod's folder.
+    pub source: String,
 }
 
 /// A new field on a server struct (per-object mod data).

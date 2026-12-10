@@ -329,7 +329,7 @@ yes, mods ship them as data files in the `.weld` package; if not, through `weld_
 
 ## 10. Builds and distribution
 
-- **Build time** today: 11–14 min release builds on Simon's PC. Mitigations: incremental builds of the work copy
+- **Build time** today: 11–14 min release builds on Sjims's PC. Mitigations: incremental builds of the work copy
   (already), `sccache` across packs, a build service with ready-made builds for common mod sets, and the WASM mode
   (no rebuild for API-only mods).
 - **AGPL:** SteelMC is AGPL; a modded server build must offer its source. Weld can write the exact source (work copy

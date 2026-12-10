@@ -84,6 +84,24 @@ impl Packages<'_> {
         bail!("no crate found for {file}")
     }
 
+    /// The package named `name` (as in its `Cargo.toml`) anywhere in the tree.
+    fn named(&mut self, name: &str) -> Result<std::rc::Rc<Package>> {
+        let want = name.replace('-', "_");
+        let skip = |e: &walkdir::DirEntry| matches!(e.file_name().to_str(), Some(".git" | "target"));
+        for entry in WalkDir::new(self.root).into_iter().filter_entry(|e| !skip(e)) {
+            let entry = entry?;
+            if entry.file_name() == "Cargo.toml" {
+                let dir = entry.path().parent().unwrap().strip_prefix(self.root)?.to_path_buf();
+                if let Some(p) = self.read(&dir)?
+                    && p.name == want
+                {
+                    return Ok(p);
+                }
+            }
+        }
+        bail!("no crate `{name}` in the server")
+    }
+
     fn read(&mut self, dir: &Path) -> Result<Option<std::rc::Rc<Package>>> {
         if let Some(p) = self.found.get(dir) {
             return Ok(p.clone());
@@ -139,6 +157,8 @@ pub fn weave(upstream: &Path, server: &Server, mods: &[Mod]) -> Result<Woven> {
 
     check_replace_conflicts(mods)?;
     let mut packages = Packages { root: upstream, found: HashMap::new() };
+    let mut added = BTreeMap::new();
+    insert_modules(upstream, mods, &mut packages, &mut sources, &mut edits, &mut added)?;
     // Mods rank from 1, in load order: lower ranks end up outermost, so they run first. Within a mod,
     // each injection gets its own rank too, so two of them on the same spot nest properly (the one
     // listed first is outer).
@@ -238,12 +258,59 @@ pub fn weave(upstream: &Path, server: &Server, mods: &[Mod]) -> Result<Woven> {
         }
         files.insert(PathBuf::from(file), new);
     }
+    files.extend(added);
     files.extend(crate::generate::mod_files(server, mods)?);
     if let Some((toml, added)) = crate::generate::core_cargo_toml(upstream, server, mods)? {
         files.insert(Path::new(&server.core_crate).join("Cargo.toml"), toml);
         notes.push(format!("crates added to {}: {}", server.core_crate, added.join(", ")));
     }
     Ok(Woven { files, notes })
+}
+
+/// `[[insert]]`: each module becomes `<crate>/src/<module>.rs`, declared at the end of the crate's
+/// `lib.rs`. A module name already taken (by the crate or another mod) is an error.
+fn insert_modules(
+    upstream: &Path,
+    mods: &[Mod],
+    packages: &mut Packages,
+    sources: &mut Sources,
+    edits: &mut BTreeMap<String, Vec<Edit>>,
+    added: &mut BTreeMap<PathBuf, String>,
+) -> Result<()> {
+    let mut taken: BTreeMap<(String, String), &str> = BTreeMap::new();
+    for (i, m) in mods.iter().enumerate() {
+        for ins in &m.manifest.insert {
+            let owner = format!("mod `{}` (insert `{}` into `{}`)", m.id(), ins.module, ins.krate);
+            if syn::parse_str::<syn::Ident>(&ins.module).is_err() {
+                bail!("{owner}: `{}` isn't a Rust module name", ins.module);
+            }
+            let package = packages.named(&ins.krate).with_context(|| owner.clone())?;
+            if let Some(other) = taken.insert((package.name.clone(), ins.module.clone()), m.id()) {
+                bail!("mods `{other}` and `{}` both insert module `{}` into `{}`", m.id(), ins.module, ins.krate);
+            }
+            let src = package.dir.join("src");
+            let lib = norm(&src.join("lib.rs").to_string_lossy());
+            if !upstream.join(&lib).exists() {
+                bail!("{owner}: `{}` has no src/lib.rs", ins.krate);
+            }
+            let file = src.join(format!("{}.rs", ins.module));
+            let (lib_text, lib_ast) = sources.get(&lib)?;
+            let declared = lib_ast.items.iter().any(|item| matches!(item, syn::Item::Mod(md) if md.ident == ins.module));
+            if declared || upstream.join(&file).exists() || upstream.join(src.join(&ins.module).join("mod.rs")).exists() {
+                bail!("{owner}: `{}` already has a module named `{}`", ins.krate, ins.module);
+            }
+            let text = fs::read_to_string(m.dir.join(&ins.source)).with_context(|| format!("{owner}: reading {}", ins.source))?;
+            syn::parse_file(&text).with_context(|| format!("{owner}: {} isn't valid Rust", ins.source))?;
+            let end = lib_text.len();
+            added.insert(file, text);
+            let decl = format!("
+/// Added by Weld for mod `{}`.
+pub mod {};
+", m.id(), ins.module);
+            edits.entry(lib).or_default().push(Edit::open(end, decl, mod_rank(i), &owner));
+        }
+    }
+    Ok(())
 }
 
 /// A `replace` takes over the whole function, so nothing else may change it.
@@ -323,6 +390,113 @@ mod tests {
         assert!(!p.has_in_library("crates/my-lib/src/bin/tool.rs"));
         assert!(!p.has_in_library("crates/my-lib/tests/it.rs"));
         assert!(packages.of("nowhere/x.rs").is_err());
+        fs::remove_dir_all(&root).unwrap();
+    }
+
+    /// A server with a core crate and a lower crate it depends on, and mods made from `manifests`.
+    fn fixture(name: &str, manifests: &[&str]) -> (PathBuf, Server, Vec<Mod>) {
+        let root = std::env::temp_dir().join(format!("weld-insert-{name}-{}", std::process::id()));
+        let _ = fs::remove_dir_all(&root);
+        let up = root.join("up");
+        for (dir, toml, lib) in [
+            ("core", "[package]
+name = \"core\"
+[dependencies]
+low = { path = \"../low\" }
+", "pub fn start() {}
+"),
+            ("low", "[package]
+name = \"low\"
+", "pub mod existing {}
+pub fn encode(x: u16) -> u16 { x }
+"),
+        ] {
+            fs::create_dir_all(up.join(dir).join("src")).unwrap();
+            fs::write(up.join(dir).join("Cargo.toml"), toml).unwrap();
+            fs::write(up.join(dir).join("src/lib.rs"), lib).unwrap();
+        }
+        fs::write(up.join("Cargo.toml"), "[workspace]
+members = [\"core\", \"low\"]
+").unwrap();
+        let server: Server = toml::from_str(
+            "upstream = \"up\"
+work = \"work\"
+core_crate = \"core\"
+core_name = \"core\"
+log = \"log\"
+             entry_file = \"core/src/lib.rs\"
+entry_target = \"start\"
+",
+        )
+        .unwrap();
+        for (i, manifest) in manifests.iter().enumerate() {
+            let dir = root.join("mods").join(format!("m{i}"));
+            fs::create_dir_all(dir.join("src")).unwrap();
+            fs::create_dir_all(dir.join("insert")).unwrap();
+            fs::write(dir.join("mod.toml"), format!("id = \"m{i}\"
+{manifest}")).unwrap();
+            fs::write(dir.join("src/lib.rs"), "").unwrap();
+            fs::write(dir.join("insert/weld.rs"), "pub fn seen(_x: &mut u16) -> Option<u16> { None }
+").unwrap();
+        }
+        let mods = crate::config::load_mods(&root.join("mods")).unwrap();
+        (root, server, mods)
+    }
+
+    const INSERT: &str = "[[insert]]
+crate = \"low\"
+module = \"weld\"
+source = \"insert/weld.rs\"
+";
+
+    #[test]
+    fn insert_adds_a_module_that_hooks_in_its_crate_can_call() {
+        let manifest = format!(
+            "{INSERT}[[inject]]
+file = \"low/src/lib.rs\"
+target = \"encode\"
+at = \"head\"
+hook = \"low::weld::seen\"
+"
+        );
+        let (root, server, mods) = fixture("ok", &[&manifest]);
+        let woven = weave(&root.join("up"), &server, &mods).unwrap();
+        let file = |p: &str| woven.files.get(Path::new(p)).unwrap_or_else(|| panic!("no {p} in {:?}", woven.files.keys()));
+        assert!(file("low/src/weld.rs").contains("pub fn seen"));
+        let lib = file("low/src/lib.rs");
+        syn::parse_file(lib).unwrap();
+        assert!(lib.contains("crate::weld::seen(&mut x)"), "{lib}");
+        assert!(lib.ends_with("/// Added by Weld for mod `m0`.
+pub mod weld;
+"), "{lib}");
+        fs::remove_dir_all(&root).unwrap();
+    }
+
+    #[test]
+    fn insert_refuses_a_taken_module_name() {
+        let (root, server, mods) = fixture("twice", &[INSERT, INSERT]);
+        let err = weave(&root.join("up"), &server, &mods).err().unwrap();
+        assert!(format!("{err:#}").contains("both insert module `weld`"), "{err:#}");
+        fs::remove_dir_all(&root).unwrap();
+
+        let existing = INSERT.replace("module = \"weld\"", "module = \"existing\"");
+        let (root, server, mods) = fixture("existing", &[&existing]);
+        let err = weave(&root.join("up"), &server, &mods).err().unwrap();
+        assert!(format!("{err:#}").contains("already has a module named `existing`"), "{err:#}");
+        fs::remove_dir_all(&root).unwrap();
+    }
+
+    #[test]
+    fn a_bare_hook_in_a_crate_below_the_core_is_refused() {
+        let manifest = "[[inject]]
+file = \"low/src/lib.rs\"
+target = \"encode\"
+at = \"head\"
+hook = \"seen\"
+";
+        let (root, server, mods) = fixture("bare", &[manifest]);
+        let err = weave(&root.join("up"), &server, &mods).err().unwrap();
+        assert!(format!("{err:#}").contains("doesn't depend on `core`"), "{err:#}");
         fs::remove_dir_all(&root).unwrap();
     }
 }

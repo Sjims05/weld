@@ -4,6 +4,7 @@
 /steel-upstream
 /pumpkin-work
 /steel-work
+/*-check
 # Local test servers (worlds, ops lists, logs)
 /pumpkin-run
 /steel-run
@@ -12,3 +13,5 @@
 /research/data-content
 __pycache__/
 *.log
+# The check harness's copy of a world for the benches (weld <server> check)
+/check/*/world/

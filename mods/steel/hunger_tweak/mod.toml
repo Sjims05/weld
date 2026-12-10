@@ -2,6 +2,12 @@ id = "hunger_tweak"
 name = "Hunger Tweak"
 version = "0.2.0"
 init = true
+# SteelMC tests that check vanilla's exhaustion amounts; this mod changes them on purpose.
+changes_tests = [
+    "player::food_data::tests::exhaustion_drains_saturation_then_food",
+    "player::food_data::tests::player_tick_processes_food_exhaustion_once",
+    "player::movement::tests::sprinting_charges_food_exhaustion_once_per_move",
+]
 
 # Scale every bit of exhaustion a player gains (sprinting, jumping, mining, fighting, ...).
 [[inject]]
