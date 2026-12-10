@@ -153,7 +153,14 @@ pub fn __weld_init_behaviors(blocks: &mut BlockBehaviorRegistry) -> &mut BlockBe
   offers the lookups a mod needs (vanilla blocks and items by name) from the registry being built.
 - **Registries built directly** with `Registry::new_vanilla()` (some SteelMC tests, e.g. `worldgen/feature/tests.rs`)
   skip the hook and stay vanilla-only. That's fine; it's documented so nobody is surprised.
-- **`ctor` version** is pinned: newer major versions changed the attribute's syntax.
+- **`ctor` version** is pinned (`ctor = "1"`, written `#[ctor::ctor(unsafe)]`): major versions change the
+  attribute's syntax.
+- **Status (2026-12-10), part 1 built:** `weld_api` inserts `steel_registry::weld` (the hook), injects `after`
+  `Registry::new_vanilla()` (woven as `crate::weld::run_register_hook`: Weld's same-crate path rewrite, G3, in real
+  code), installs the hook from a constructor, and runs the mods with `register = true` in load order (a generated
+  `REGISTER` list). Checked: its test in SteelMC (`init_globals` runs the hook), and a debug build of the real
+  server logs "registration ran", so the linker kept the constructor even with many code units. Next: the
+  `Registrar`'s block and item builders.
 - **The state-id limit:** state ids are `u16` (`next_state_id: u16`, `BlockStateId(pub u16)`). Vanilla uses about
   30,000, leaving about 35,000 for all mods together. A block's states multiply (6 boolean properties = 64 states),
   so a big content pack can reach this. Worse, release builds have no overflow checks, so `next_state_id +=

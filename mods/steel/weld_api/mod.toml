@@ -1,11 +1,32 @@
-# Weld's own API for mods (design, phase 2). Built in: it loads first, and other mods build on it.
+# Weld's own API for mods (design, phase 2). Built in: other mods build on it.
 id = "weld_api"
 name = "Weld API"
 version = "0.1.0"
+init = true
 license = "MIT OR Apache-2.0"
+
+# Runs every mod's `register` before any code runs, so the registry gets the mods' content wherever
+# it's built (the server, and SteelMC's own tests). Pinned to a major version (its syntax changes).
+[dependencies]
+ctor = "1"
 
 # Code every crate's hooks can reach: steel-utils is the lowest crate, below steel-registry and steel-core.
 [[insert]]
 crate = "steel-utils"
 module = "weld"
 source = "insert/steel_utils.rs"
+
+# The registration hook, in the crate that builds the registry.
+[[insert]]
+crate = "steel-registry"
+module = "weld"
+source = "insert/steel_registry.rs"
+
+# Between building the vanilla registry and freezing it: mods register here, after every vanilla id.
+[[inject]]
+file = "steel-registry/src/registry/mod.rs"
+target = "init_vanilla_registry"
+at = "after"
+call = "Registry::new_vanilla"
+count = 1
+hook = "steel_registry::weld::run_register_hook"

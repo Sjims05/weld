@@ -14,6 +14,11 @@ use crate::config::{Mod, Server};
 /// `mods/mod.rs`.
 pub fn mod_files(server: &Server, mods: &[Mod]) -> Result<BTreeMap<PathBuf, String>> {
     let mut out = BTreeMap::new();
+    if let Some(m) = mods.iter().find(|m| m.manifest.register)
+        && !mods.iter().any(|m| m.id() == "weld_api")
+    {
+        anyhow::bail!("mod `{}` has `register = true`, which needs the `weld_api` mod", m.id());
+    }
     let mods_dir = server.mods_dir();
     for m in mods {
         let dir = mods_dir.join(m.id());
@@ -89,6 +94,15 @@ fn mods_rs(server: &Server, mods: &[Mod]) -> String {
         s += &format!("    {}::init();\n", m.id());
     }
     s += "}\n";
+    // The mods' `register` functions, in load order, for weld_api's registration hook.
+    if mods.iter().any(|m| m.id() == "weld_api") {
+        s += "\n/// The mods that register content, in load order (run by `weld_api` while the registry is built).\n\
+              pub const REGISTER: &[(&str, fn(&mut weld_api::Registrar))] = &[\n";
+        for m in mods.iter().filter(|m| m.manifest.register) {
+            s += &format!("    (\"{0}\", {0}::register),\n", m.id());
+        }
+        s += "];\n";
+    }
     s += r#"
 /// Used by `tail` injections: runs a function's body as a closure of the function's own return type.
 #[doc(hidden)]

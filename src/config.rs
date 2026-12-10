@@ -74,6 +74,10 @@ pub struct Manifest {
     /// When true, the mod's `init()` runs as the server starts.
     #[serde(default)]
     pub init: bool,
+    /// When true, the mod's `register(reg: &mut weld_api::Registrar)` runs while the registry is built
+    /// (needs the `weld_api` mod).
+    #[serde(default)]
+    pub register: bool,
     /// Load after these mods when they are present.
     #[serde(default)]
     pub after: Vec<String>,
