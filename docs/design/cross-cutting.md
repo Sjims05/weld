@@ -124,24 +124,43 @@ part, so getting onto the safe path needs a hook where `load_chunk` handles the 
 3. **Migrations for added properties:** a mod declares `[[migrate]]` entries (block, new property, default value);
    Weld injects them into `resolve_block_state` so old states load with the default. The start check accepts an
    added property only when a migration covers it.
-4. **The load path (E): proven by a spike** (2026-12-10, mod `mods/steel/save_safety_spike`). Three hooks:
-   - `before` the `ChunkStorage::try_persistent_to_chunk` call in `RegionManager::decode_chunk` opens a per-thread
-     "decode scope" (the decode runs on one rayon thread);
-   - `after` the same call closes it, and marks the result with a fixed prefix (`weld: unknown content: …`) when the
-     decode failed with one of SteelMC's unknown-name errors ("unresolvable block state", "unknown biome",
-     "noncanonical block state") or when a silent drop was recorded in the scope;
-   - `after` the `map_err` call in `RegionManager::load_chunk` (`region_manager.rs:504`) turns a marked decode error
-     into an outer `Err` before the delete path is reached. The hook is generic over the result's types, so it never
-     names the module-private `CorruptChunkData`.
-   - **Proven:** a chunk naming an unknown block, and one with an unknown block-entity type, both make `load_chunk`
-     return `Err`; the chunk is still in the region file, and the region file is byte-for-byte unchanged. A normal
-     chunk loads. SteelMC's own 57 chunk-saving tests still pass, including the two that check real corruption is
+4. **The load path (E).** The mechanism is proven by a spike (2026-12-10, mod `mods/steel/save_safety_spike`); the
+   way unknown names are detected changes in step 3b (round 4).
+   - **Proven by the spike:** an `after` on the `map_err` call in `RegionManager::load_chunk`
+     (`region_manager.rs:504`) turns a marked decode error into an outer `Err` before the delete path is reached
+     (the hook is generic over the result's types, so it never names the module-private `CorruptChunkData`). A
+     chunk naming an unknown block, and one with an unknown block-entity type, then make `load_chunk` return
+     `Err`; the chunk is still in the region file, and the region file is byte-for-byte unchanged. A normal chunk
+     loads. SteelMC's own 57 chunk-saving tests still pass, including the two that check genuine corruption is
      still deleted and regenerated.
-   - **Not yet proven:** what the server does next (the chunk holder's retries, neighbours that depend on it, a player
-     standing in it). That needs a running server; it's a test for build step 3, with the headless client or an
-     in-game check.
-   - The marker is matched on SteelMC's message text, so the weave can't catch a reworded message; the spike's tests
-     pin it (they fail if SteelMC changes the wording).
+   - **How the spike detects unknown names, and why it changes:** a `before` and an `after` around the
+     `ChunkStorage::try_persistent_to_chunk` call in `RegionManager::decode_chunk` open and close a per-thread
+     "decode scope", and the `after` marks the result when the decode failed with one of SteelMC's messages
+     ("unresolvable block state", "unknown biome", "noncanonical block state"). That depends on SteelMC's
+     wording, which the weave can't check (the spike's tests pin only the first message), and a reworded message
+     would mean chunks are deleted again.
+   - **Step 3b's design:** an `arg` hook on argument 0 (`&persistent`) of `try_persistent_to_chunk` checks the
+     chunk's palette names (blocks with their properties, biomes) and block-entity and entity types against
+     `REGISTRY` before the decode, and opens the scope with anything unknown. The `after` on the same call closes
+     it and marks the result with Weld's own text. Nothing then depends on SteelMC's messages, and only names the
+     registry really lacks trigger it, which is the removed-mod case. Items inside block-entity NBT can't be
+     checked cheaply up front, so the silent-drop hooks (point 5) still record into the scope during the decode.
+   - **Where the scope lives:** in `steel_utils::weld`, the lowest inserted module, so the item hooks in
+     steel-registry can reach it (round 4: in `steel_core::mods` they couldn't). The core's hooks use it from there.
+   - **Its limits, written down:**
+     - The scope is per thread. A panic inside the decode aborts the process (rayon has no panic handler in
+       SteelMC), and the next decode resets the scope, so a stale scope can't be seen. If SteelMC ever decodes one
+       chunk on several threads, drops recorded on the others would be missed; 3b's tests check that a drop is
+       seen.
+     - RAM-only storage (`ram_only.rs:54`) has no scope: its errors already come back as `Err`, but an unknown
+       block-entity type is still dropped there. Those worlds aren't saved, so that's accepted.
+     - The spike covers blocks and block entities; items, entities and scheduled ticks come in 3b.
+   - **Not proven yet:** what the server does next (the chunk holder's retries, neighbours that depend on it, a
+     player standing in it). That's step 3c, on a running server. If retries cost much (each one reads and decodes
+     the chunk again), the load error is cached per position until restart.
+   - **The way out:** a chunk left unloaded needs a fix an operator can make. `weld steel world discard-chunk
+     <world> <x> <z>` (backup first) deletes it so it's generated again, and `world check` lists every chunk that
+     wouldn't load. Built in 3c, not later.
 5. **Silent drops become recorded errors:** unknown items (`ItemStack::from_nbt_tag`, `from_borrowed_compound`,
    `item_stack.rs:1028, 1053`), block entities (`entities.rs:247`), entities (`entities.rs:393`) and scheduled ticks
    (`ticks.rs:51`) return `None` without any error. `head` hooks on each record the unknown name in the decode scope
@@ -216,7 +235,7 @@ SteelMC's code means no second implementation of its format:
 | Bug | Test |
 |---|---|
 | a modded block saved by number | test: save a chunk with modded blocks, change load order, load, compare names |
-| a load-path error still deletes the chunk | **the save-safety spike**: a chunk naming an unknown block, item and block entity; load it; check `Err` (not `Ok(None)`), **that chunk's payload** unchanged, the server running, and what a player standing there sees |
+| a load-path error still deletes the chunk | **the save-safety spike** (done for an unknown block and block-entity type): load it; check `Err` (not `Ok(None)`), the region file unchanged. Step 3b adds items, entities and ticks; step 3c the running server and a player standing there |
 | player data loses unknown stats | test: a player with stats for a removed item joins; stats file unchanged after a save |
 | conversion corrupts a region | test on a copy of a test world; `world check` before and after; compare counts per name |
 | content list loses a mod that was off for one start | test: start without a mod, then with it; the list still has it |

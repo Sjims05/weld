@@ -26,24 +26,28 @@ pub struct Edit {
     pub rank: usize,
     /// Who asked for it, for error messages.
     pub owner: String,
+    /// For the opening half of a pair made by `around`: where its closing half goes.
+    pub closes_at: Option<usize>,
 }
 
 impl Edit {
     pub fn open(at: usize, text: impl Into<String>, rank: usize, owner: &str) -> Self {
-        Self { start: at, end: at, text: text.into(), kind: Kind::Open, rank, owner: owner.into() }
+        Self { start: at, end: at, text: text.into(), kind: Kind::Open, rank, owner: owner.into(), closes_at: None }
     }
 
     pub fn close(at: usize, text: impl Into<String>, rank: usize, owner: &str) -> Self {
-        Self { start: at, end: at, text: text.into(), kind: Kind::Close, rank, owner: owner.into() }
+        Self { start: at, end: at, text: text.into(), kind: Kind::Close, rank, owner: owner.into(), closes_at: None }
     }
 
     /// An opening and a closing insertion around `start..end`.
     pub fn around(start: usize, end: usize, open: &str, close: &str, rank: usize, owner: &str) -> [Self; 2] {
-        [Self::open(start, open, rank, owner), Self::close(end, close, rank, owner)]
+        let mut first = Self::open(start, open, rank, owner);
+        first.closes_at = Some(end);
+        [first, Self::close(end, close, rank, owner)]
     }
 
     pub fn replace(start: usize, end: usize, text: impl Into<String>, rank: usize, owner: &str) -> Self {
-        Self { start, end, text: text.into(), kind: Kind::Replace, rank, owner: owner.into() }
+        Self { start, end, text: text.into(), kind: Kind::Replace, rank, owner: owner.into(), closes_at: None }
     }
 
     /// At one position: closings (inner first), then openings (outer first), then a replacement.
@@ -60,6 +64,7 @@ impl Edit {
 /// Applies all edits to `text`. Identical insertions (such as two mods both making a parameter
 /// `mut`) are made once.
 pub fn apply(text: &str, mut edits: Vec<Edit>) -> Result<String> {
+    check_nesting(&edits)?;
     edits.sort_by(|a, b| a.start.cmp(&b.start).then(a.order().cmp(&b.order())));
     edits.dedup_by(|later, earlier| {
         later.kind == Kind::Open && later.text == "mut " && later.start == earlier.start && later.text == earlier.text
@@ -85,6 +90,28 @@ pub fn apply(text: &str, mut edits: Vec<Edit>) -> Result<String> {
     }
     out.push_str(&text[pos..]);
     Ok(out)
+}
+
+/// Pairs made by `around` must nest: where two overlap, one holds the other, and where they share an
+/// end, the outer one (lower rank) is the one that reaches further. Otherwise the woven code wouldn't
+/// compile, so it's refused here with both owners named.
+fn check_nesting(edits: &[Edit]) -> Result<()> {
+    let pairs: Vec<(usize, usize, usize, &str)> =
+        edits.iter().filter_map(|e| e.closes_at.map(|end| (e.start, end, e.rank, e.owner.as_str()))).collect();
+    for (i, a) in pairs.iter().enumerate() {
+        for b in &pairs[i + 1..] {
+            let (outer, inner) = if (a.2, a.0) <= (b.2, b.0) { (a, b) } else { (b, a) };
+            let overlap = inner.0 < outer.1 && outer.0 < inner.1;
+            if a.2 != b.2 && overlap && !(outer.0 <= inner.0 && inner.1 <= outer.1) {
+                bail!(
+                    "{} and {} change overlapping code that doesn't nest (for example `wrap` and `before`/`after`                      on the same awaited call); change the load order, the order in the manifest, or drop one",
+                    outer.3,
+                    inner.3
+                );
+            }
+        }
+    }
+    Ok(())
 }
 
 /// Turns syn's line/column positions (1-based line, column in chars) into byte offsets.

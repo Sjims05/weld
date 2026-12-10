@@ -121,6 +121,11 @@ of Java mods.
 | 2026-12 | Save safety's load path is proven with a spike, not another paper review | two paper designs in a row were wrong one layer down (rounds 2 and 3) |
 | 2026-12-10 | Load path E as built in the spike: before/after on the decode, a message marker, after on `map_err` in `load_chunk` | proven: unknown block and block-entity type keep the chunk on disk unchanged; SteelMC's corruption tests unchanged |
 | 2026-12-10 | Each injection gets its own rank within its mod | the spike found two injections on one call from one mod didn't nest |
+| 2026-12-10 | Unknown names are found by checking the chunk against the registry before the decode, not by SteelMC's error text | round 4: the text match fails toward data loss if SteelMC rewords a message |
+| 2026-12-10 | The decode scope lives in `steel_utils::weld` | round 4: item hooks in steel-registry can't reach `steel_core::mods` |
+| 2026-12-10 | Step 3 split into 3a (registration, start check), 3b (load path per drop kind), 3c (running server, `discard-chunk`) | round 4: one step held too much, and an unloaded chunk needs a way out |
+| 2026-12-10 | Injection order stays the order in the manifest (no `order` field) | simpler; reordering a manifest is a visible change, and "outer" is defined per kind |
+| 2026-12-10 | Round 4 verdict: ready to build steps 1–2; no further paper round | the remaining risks are settled by building and testing |
 | 2026-12 | Panics: keep abort, name the mod; catch_unwind around event handlers later | no SteelMC behaviour change now |
 | 2026-12 | Repositories: one Rust workspace; companion, data, back end, website, creator separate | one person, interfaces still moving |
 | 2026-12 | Server hosting in a headless tool, not the desktop app | servers run elsewhere; no UI bloat there |

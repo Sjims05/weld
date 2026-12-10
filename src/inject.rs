@@ -419,6 +419,10 @@ fn landmark_edits(text: &str, lines: &LineIndex, f: &FnRef, h: &Hook, has_self: 
     let (want, what) = if let Some(call) = &inj.call {
         (Want::Call(call.split("::").collect()), format!("call `{call}`"))
     } else if let Some(field) = &inj.field {
+        // `.0` appears all over a function on values of any type, so the count must say which.
+        if field.parse::<usize>().is_ok() && inj.count.is_none() {
+            bail!("tuple field `{field}` in `{}` needs `count` (how many `.{field}` the function has)", inj.target);
+        }
         (Want::Field(field), format!("field `{field}`"))
     } else {
         let value = inj.value.as_deref().unwrap_or_default();
@@ -502,7 +506,7 @@ mod tests {
     const SOURCE: &str = r#"
 struct Food { level: f32, timer: i32 }
 struct Id(pub u16);
-impl Id { fn raw(&self) -> u32 { u32::from(self.0) } }
+impl Id { fn raw(&self) -> u32 { u32::from(self.0) } fn nested(p: ((u8, u8), u8)) -> u8 { p.0.1 + p.1 } }
 
 impl Food {
     pub fn tick(&mut self, amount: f32) -> i32 {
@@ -575,6 +579,28 @@ impl Tick for Food { fn tick(&mut self, amount: f32) -> i32 { 0 } }
     }
 
     #[test]
+    fn crossing_edits_are_refused() {
+        // `wrap` closes at the call, `after` at its `.await`: with `wrap` outer they'd cross.
+        let src = "async fn f() -> u8 { g().await } async fn g() -> u8 { 1 }";
+        let ast = syn::parse_file(src).unwrap();
+        let wrap: Injection = toml::from_str("file = \"f.rs\"
+target = \"f\"
+at = \"wrap\"
+call = \"g\"
+hook = \"w\"").unwrap();
+        let after: Injection = toml::from_str("file = \"f.rs\"
+target = \"f\"
+at = \"after\"
+call = \"g\"
+hook = \"a\"").unwrap();
+        let hook = |inj, rank| Hook { inj, path: "m::h".into(), helpers: "crate::mods".into(), rank, owner: format!("rank {rank}") };
+        let mut all = edits(src, &ast, &hook(&wrap, 1)).unwrap();
+        all.extend(edits(src, &ast, &hook(&after, 2)).unwrap());
+        let err = crate::edit::apply(src, all).unwrap_err();
+        assert!(err.to_string().contains("doesn't nest"), "{err}");
+    }
+
+    #[test]
     fn before_and_after_on_the_same_call_nest() {
         let before: Injection = toml::from_str(&base("before", "call = \"helper\"")).unwrap();
         let after: Injection = toml::from_str(&base("after", "call = \"helper\"")).unwrap();
@@ -612,8 +638,15 @@ impl Tick for Food { fn tick(&mut self, amount: f32) -> i32 { 0 } }
 
     #[test]
     fn tuple_fields() {
-        let out = weave(&base("read", "field = \"0\"").replace("Food::tick", "Id::raw")).unwrap();
+        let out = weave(&base("read", "field = \"0\"
+count = 1").replace("Food::tick", "Id::raw")).unwrap();
         assert!(out.contains("u32::from(m::hook(self.0))"), "{out}");
+        let err = weave(&base("read", "field = \"0\"").replace("Food::tick", "Id::raw")).unwrap_err();
+        assert!(err.to_string().contains("needs `count`"), "{err}");
+        // In `p.0.1` the inner `.0` is only a place on the way to `.1`; the outer field is hooked.
+        let out = weave(&base("read", "field = \"1\"
+count = 2").replace("Food::tick", "Id::nested")).unwrap();
+        assert!(out.contains("m::hook(p.0.1) + m::hook(p.1)"), "{out}");
     }
 
     #[test]

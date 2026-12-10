@@ -46,33 +46,76 @@ fn mod_rank(index: usize) -> usize {
     (index + 1) * 10_000
 }
 
-/// The Rust name of the crate `file` belongs to: the package name in the nearest `Cargo.toml`
-/// above it that has a `[package]`, with `-` as `_`.
-fn crate_name(root: &Path, file: &str) -> Result<String> {
-    let mut dir = Path::new(file).parent();
-    while let Some(d) = dir {
-        let manifest = root.join(d).join("Cargo.toml");
-        if let Ok(text) = fs::read_to_string(&manifest) {
-            let doc: toml::Table = toml::from_str(&text).with_context(|| format!("parsing {}", manifest.display()))?;
-            if let Some(name) = doc.get("package").and_then(|p| p.get("name")).and_then(|n| n.as_str()) {
-                return Ok(name.replace('-', "_"));
-            }
-        }
-        dir = d.parent();
-    }
-    bail!("no crate found for {file}")
+/// A Cargo package, as far as hook paths need it.
+struct Package {
+    /// The library's Rust name (the package name with `-` as `_`).
+    name: String,
+    /// Its folder, relative to the server root.
+    dir: PathBuf,
+    /// The Rust names of the packages it depends on (normal and dev dependencies).
+    deps: Vec<String>,
 }
 
-/// How the woven code calls a mod's hook. A bare name is the mod's own function; a path (`a::b`) is
-/// used as written, except that a path into the crate being edited starts with `crate::`, since a
-/// crate can't name itself.
-fn hook_path(hook: &str, mods_path: &str, mod_id: &str, own_crate: &str) -> String {
-    if !hook.contains("::") {
-        return format!("{mods_path}::{mod_id}::{hook}");
+impl Package {
+    /// Whether `file` (relative to the server root) is in this package's library crate.
+    fn has_in_library(&self, file: &str) -> bool {
+        Path::new(file)
+            .strip_prefix(&self.dir)
+            .is_ok_and(|rel| crate::config::is_library_file(&rel.to_string_lossy().replace('\\', "/")))
     }
+}
+
+/// The packages of a server's source tree, each read once.
+struct Packages<'a> {
+    root: &'a Path,
+    found: HashMap<PathBuf, Option<std::rc::Rc<Package>>>,
+}
+
+impl Packages<'_> {
+    /// The package `file` belongs to: the nearest `Cargo.toml` above it that has a `[package]`.
+    fn of(&mut self, file: &str) -> Result<std::rc::Rc<Package>> {
+        let mut dir = Path::new(file).parent();
+        while let Some(d) = dir {
+            if let Some(p) = self.read(d)? {
+                return Ok(p);
+            }
+            dir = d.parent();
+        }
+        bail!("no crate found for {file}")
+    }
+
+    fn read(&mut self, dir: &Path) -> Result<Option<std::rc::Rc<Package>>> {
+        if let Some(p) = self.found.get(dir) {
+            return Ok(p.clone());
+        }
+        let manifest = self.root.join(dir).join("Cargo.toml");
+        let package = match fs::read_to_string(&manifest) {
+            Err(_) => None,
+            Ok(text) => {
+                let doc: toml::Table = toml::from_str(&text).with_context(|| format!("parsing {}", manifest.display()))?;
+                doc.get("package").and_then(|p| p.get("name")).and_then(|n| n.as_str()).map(|name| {
+                    let deps = ["dependencies", "dev-dependencies"]
+                        .iter()
+                        .filter_map(|t| doc.get(*t).and_then(|d| d.as_table()))
+                        .flat_map(|t| t.iter())
+                        .map(|(key, v)| v.get("package").and_then(|p| p.as_str()).unwrap_or(key).replace('-', "_"))
+                        .collect();
+                    std::rc::Rc::new(Package { name: name.replace('-', "_"), dir: dir.to_path_buf(), deps })
+                })
+            }
+        };
+        self.found.insert(dir.to_path_buf(), package.clone());
+        Ok(package)
+    }
+}
+
+/// How the woven code calls a full-path hook (`a::b`): as written, except that a path into the
+/// library being edited starts with `crate::`, since a crate can't name itself. `own_crate` is that
+/// library's name, or `None` outside a library (tests, binaries), which name their library normally.
+fn hook_path(hook: &str, own_crate: Option<&str>) -> String {
     let hook = hook.trim_start_matches("::");
     match hook.split_once("::") {
-        Some((first, rest)) if first == own_crate => format!("crate::{rest}"),
+        Some((first, rest)) if Some(first) == own_crate => format!("crate::{rest}"),
         _ => hook.to_string(),
     }
 }
@@ -95,19 +138,37 @@ pub fn weave(upstream: &Path, server: &Server, mods: &[Mod]) -> Result<Woven> {
     }
 
     check_replace_conflicts(mods)?;
+    let mut packages = Packages { root: upstream, found: HashMap::new() };
     // Mods rank from 1, in load order: lower ranks end up outermost, so they run first. Within a mod,
     // each injection gets its own rank too, so two of them on the same spot nest properly (the one
     // listed first is outer).
     for (i, m) in mods.iter().enumerate() {
         let rank = mod_rank(i);
+        debug_assert!(m.manifest.inject.len() < 10_000, "a mod's injections must fit between two mods' ranks");
         for (j, inj) in m.manifest.inject.iter().enumerate() {
             let file = norm(&inj.file);
             let (text, ast) = sources.get(&file).with_context(|| format!("mod `{}`", m.id()))?;
             let mods_path = server.mods_path_from(&file);
-            let own_crate = crate_name(upstream, &file)?;
+            let path = if inj.hook.contains("::") {
+                let package = packages.of(&file)?;
+                hook_path(&inj.hook, package.has_in_library(&file).then_some(package.name.as_str()))
+            } else {
+                // A bare name is the mod's own function, in the core crate: only code that can see it may call it.
+                if !server.in_core(&file) {
+                    let package = packages.of(&file)?;
+                    if package.name != server.core_name && !package.deps.contains(&server.core_name) {
+                        bail!(
+                            "mod `{}`: `{}` in {file} can't call its own hook `{}`: crate `{}` doesn't depend on `{}` \
+                             (use a full-path hook into a crate it can see, such as one added with [[insert]])",
+                            m.id(), inj.at.name(), inj.hook, package.name, server.core_name
+                        );
+                    }
+                }
+                format!("{mods_path}::{}::{}", m.id(), inj.hook)
+            };
             let hook = Hook {
                 inj,
-                path: hook_path(&inj.hook, &mods_path, m.id(), &own_crate),
+                path,
                 // The generated `tail` helpers live in the core crate; elsewhere they're defined in place.
                 helpers: if server.in_core(&file) { mods_path } else { String::new() },
                 rank: rank + j,
@@ -234,22 +295,34 @@ mod tests {
 
     #[test]
     fn hook_paths() {
-        assert_eq!(hook_path("tick", "crate::mods", "food", "steel_core"), "crate::mods::food::tick");
-        assert_eq!(hook_path("tick", "::steel_core::mods", "food", "steel"), "::steel_core::mods::food::tick");
-        // A full path into the edited crate itself becomes `crate::`; others stay as written.
-        assert_eq!(hook_path("steel_utils::weld::out", "x", "m", "steel_utils"), "crate::weld::out");
-        assert_eq!(hook_path("steel_utils::weld::out", "x", "m", "steel_protocol"), "steel_utils::weld::out");
-        assert_eq!(hook_path("crate::weld::out", "x", "m", "steel_utils"), "crate::weld::out");
+        // A full path into the edited library itself becomes `crate::`; others stay as written.
+        assert_eq!(hook_path("steel_utils::weld::out", Some("steel_utils")), "crate::weld::out");
+        assert_eq!(hook_path("::steel_utils::weld::out", Some("steel_utils")), "crate::weld::out");
+        assert_eq!(hook_path("steel_utils::weld::out", Some("steel_protocol")), "steel_utils::weld::out");
+        assert_eq!(hook_path("crate::weld::out", Some("steel_utils")), "crate::weld::out");
+        // Outside a library (a binary, a test), the library is named as usual.
+        assert_eq!(hook_path("steel::x", None), "steel::x");
     }
 
     #[test]
-    fn crate_names_come_from_the_nearest_package() {
+    fn packages_come_from_the_nearest_manifest() {
         let root = std::env::temp_dir().join(format!("weld-crate-name-{}", std::process::id()));
         fs::create_dir_all(root.join("crates/my-lib/src/deep")).unwrap();
         fs::write(root.join("Cargo.toml"), "[workspace]\nmembers = []\n").unwrap();
-        fs::write(root.join("crates/my-lib/Cargo.toml"), "[package]\nname = \"my-lib\"\n").unwrap();
-        assert_eq!(crate_name(&root, "crates/my-lib/src/deep/x.rs").unwrap(), "my_lib");
-        assert!(crate_name(&root, "nowhere/x.rs").is_err());
+        fs::write(
+            root.join("crates/my-lib/Cargo.toml"),
+            "[package]\nname = \"my-lib\"\n[dependencies]\nsteel-core = { path = \"..\" }\nalias = { package = \"other-lib\" }\n",
+        )
+        .unwrap();
+        let mut packages = Packages { root: &root, found: HashMap::new() };
+        let p = packages.of("crates/my-lib/src/deep/x.rs").unwrap();
+        assert_eq!(p.name, "my_lib");
+        assert_eq!(p.deps, ["other_lib", "steel_core"]);
+        assert!(p.has_in_library("crates/my-lib/src/deep/x.rs"));
+        assert!(!p.has_in_library("crates/my-lib/src/main.rs"));
+        assert!(!p.has_in_library("crates/my-lib/src/bin/tool.rs"));
+        assert!(!p.has_in_library("crates/my-lib/tests/it.rs"));
+        assert!(packages.of("nowhere/x.rs").is_err());
         fs::remove_dir_all(&root).unwrap();
     }
 }

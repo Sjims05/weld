@@ -100,3 +100,4 @@ Small throwaway programs that measure before we build on an assumption:
 | JNI call cost | how fast is a Rust → Java → Rust round trip with the `jni` crate, per call and in bulk? | Phase 4 (could run any time) |
 | companion registration | can a Fabric client get modded blocks from a server list: at join, before launch, or after a restart? | translation stage 2 and the companion mod |
 | WASM call cost | how fast is an event call into a wasmtime component with handles? | the WASM build mode |
+| save safety (**done** 2026-12-10) | can an unknown name make a chunk fail to load and stay on disk, instead of being regenerated? Yes (cross-cutting §3) | Phase 2 step 3 |

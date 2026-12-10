@@ -36,16 +36,31 @@ hook = "steel_utils::weld::block_state_out"   # full path: used as written
   `extern crate self as …`). A bare name keeps today's meaning (`crate::mods::<id>::<name>`).
 - **Three Weld changes this needs** (round 3, found against `src/inject.rs`):
   - **G1:** `read` and `write` must match tuple fields (`field = "0"`); today only named fields match
-    (`inject.rs:268`, `syn::Member::Named`).
+    (`Finder::is_field` in `src/inject.rs` checked only `syn::Member::Named`).
   - **G2:** `tail` in a lower crate must not call `steel_core::mods::__weld_sync`, which a lower crate can't reach;
     Weld writes the helper into the inserted module (or inline) for files outside the core crate.
   - **G3:** the same-crate path rewrite above.
-  - **Status (2026-12-10):** G1–G3 are built in Weld with unit tests. G1 and G2 also compile in SteelMC's real
-    `steel-utils` (spike mod `weld_gap_check`); G3 gets its real check when `[[insert]]` is built.
+  - **Status (2026-12-10):** G1–G3 are built in Weld with unit tests. G1 and G2 were also compiled once in a
+    throwaway weave of SteelMC's `steel-utils` (a no-op mod, not kept in the repo); G3 and both of them get their
+    lasting real check when `[[insert]]` is built, with the first inserted module.
   - **Found by the spike, fixed:** a `before` and an `after` from the same mod on the same call didn't nest (both had
     the mod's rank, so their closings came out in the wrong order and the code didn't compile). Each injection now
-    gets its own rank within its mod; the one listed first is outer.
-- **Code inside macro calls can't be hooked:** the landmark finder skips macro bodies (`inject.rs:396`), so sites
+    gets its own rank within its mod; the one listed first is outer. **Outer means:** for `head` and `before` it
+    runs first; for `after` and `tail` it runs last (it sees what the inner ones did).
+  - **Round 4 fixes, built with tests:**
+    - Only a crate's **library** files count as inside it (not `src/main.rs`, `src/bin/`, `tests/`, `benches/`):
+      in those, the core's helpers come from `::steel_core::mods`, and a full path keeps its crate name (in
+      `steel/src/main.rs`, `steel::x` stays `steel::x`).
+    - A bare-name hook in a crate that doesn't depend on the core crate is refused at weave time, with a message
+      pointing to full-path hooks, instead of failing later in cargo.
+    - Packages are read once per weave, and only for hooks that need them. Renamed dependencies
+      (`package = "…"`) are understood; a custom `[lib] path` is not.
+    - Two edits that overlap without nesting (such as `wrap` outer and `after` inner on one awaited call: `wrap`
+      ends at the call, `after` at its `.await`) are refused, naming both mods, instead of giving code that
+      doesn't compile.
+    - A tuple-field `read` or `write` (`field = "0"`) needs `count`, since `.0` is everywhere. In `p.0.1` only the
+      outer `.1` is a read; the inner `.0` is a place on the way and isn't hooked.
+- **Code inside macro calls can't be hooked:** the landmark finder skips macro bodies (`Finder::visit_macro`), so sites
   inside `format!`, `add_tags!` and the like are invisible; such a site needs a hook on the surrounding call.
 - Two mods inserting the same module name in one crate is an error naming both.
 - Inserted modules get no access to the mods' settings (`weld::config`): they are plain code, and only the
@@ -116,7 +131,7 @@ fn __weld_register(registry: &mut Registry) {
 
 // a second generated step: an `arg` injection (arg 0) on the call register_block_behaviors(&mut block_behaviors)
 // inside init_behaviors (steel-core/src/behavior/mod.rs:219, inside BLOCK_BEHAVIORS.get_or_init); the same for items.
-// Not `after`: Weld's `after` hands the hook the call's return value (src/inject.rs:456), which is `()` here.
+// Not `after`: Weld's `after` hands the hook the call's return value (`landmark_edits` in src/inject.rs), which is `()` here.
 // The hook takes the `&mut` registry, lets mods add to it, and returns it. It runs *before* vanilla's own
 // registrations in that call, so a mod can add behaviours for its blocks but not override a vanilla one (that needs
 // its own injection later).
@@ -602,10 +617,17 @@ A ruby ore block and a ruby item, built only on `weld_api`.
 ## Build order
 
 1. No-mods check and the chunk-encoding bench (README "safety nets").
-2. Weld: `[[insert]]` and full-path hooks.
-3. Registration hook and `weld_api::Registrar` for blocks and items; unit tests for ids. **Save safety in the same
-   step** (cross-cutting §3), because modded blocks can be saved from here on: the content list, the start check
-   (removed *and* added properties), and the non-destructive load path.
+2. Weld: `[[insert]]` and full-path hooks, with the first inserted module, `steel_utils::weld`, which holds the
+   decode scope (cross-cutting §3) so every crate's hooks can reach it.
+3. Registration and save safety (cross-cutting §3), because modded blocks can be saved from here on. Split in
+   three (round 4), each with its own tests:
+   - **3a:** the registration hook and `weld_api::Registrar` for blocks and items (unit tests for ids); the content
+     list; the start check (removed *and* added properties); migrations.
+   - **3b:** the load path: the name check before the decode, the scope in `steel_utils::weld`, and the
+     silent-drop hooks for block entities, items (in steel-registry), entities and scheduled ticks; one
+     spike-style region test per kind.
+   - **3c:** a running-server test of an unloaded chunk: retries, neighbours still being generated, a player whose
+     saved position is in it; plus `weld steel world discard-chunk`, the way out.
 4. The canary mod and the debug decoder, so leaks show up from the first translation. The headless-client test is
    built alongside, but only **gates step 6**, since it depends on HeadlessMC supporting this Minecraft version
    (open question 11).

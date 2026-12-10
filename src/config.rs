@@ -39,8 +39,10 @@ impl Server {
         Path::new(&self.core_crate).join("src/mods")
     }
 
+    /// Whether `file` is part of the core crate's library (not its tests, benches, build script or
+    /// binaries, which reach the mods module from outside).
     pub fn in_core(&self, file: &str) -> bool {
-        file.starts_with(&format!("{}/", self.core_crate))
+        file.strip_prefix(&format!("{}/", self.core_crate)).is_some_and(is_library_file)
     }
 
     /// How code in `file` reaches the mods module.
@@ -304,6 +306,12 @@ fn order(mods: Vec<Mod>) -> Result<Vec<Mod>> {
         ordered.push(by_id.remove(&next).unwrap());
     }
     Ok(ordered)
+}
+
+/// Whether `path`, relative to its package's folder, is part of the package's library crate: under
+/// `src/`, but not `src/main.rs` or `src/bin/`. (A custom `[lib] path` isn't understood.)
+pub fn is_library_file(path: &str) -> bool {
+    path.starts_with("src/") && path != "src/main.rs" && !path.starts_with("src/bin/")
 }
 
 #[cfg(test)]
