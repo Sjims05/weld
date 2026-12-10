@@ -1,0 +1,115 @@
+# The no-mods check (design README, "safety nets") on GitHub's machines, so it costs the development PC
+# nothing. Runs on every push to main that changes code or mods (one per finished step), and by hand.
+name: check
+
+on:
+  push:
+    branches: [main]
+    paths-ignore: ["docs/**", "**.md", "LICENSE-*", "assets/**", "research/**"]
+  workflow_dispatch:
+    inputs:
+      mode:
+        description: "step: with mods against saved upstream results; weld: also no mods; full: every pass again"
+        type: choice
+        options: [step, weld, full]
+        default: step
+
+# A newer push makes an older check pointless.
+concurrency:
+  group: check-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  weld:
+    name: Weld's own tests
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: Swatinem/rust-cache@v2
+      - run: cargo test
+      - run: cargo clippy --all-targets -- -D warnings
+
+  steel:
+    name: SteelMC check
+    needs: weld
+    runs-on: ubuntu-latest
+    timeout-minutes: 300
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          fetch-depth: 0 # to see what the push changed
+
+      # SteelMC's test and release builds need more than the runner's free space.
+      - name: Free disk space
+        run: |
+          sudo rm -rf /usr/share/dotnet /usr/local/lib/android /opt/ghc /opt/hostedtoolcache/CodeQL /usr/local/share/boost
+          sudo docker image prune --all --force
+          df -h /
+
+      - name: Pick the passes
+        id: mode
+        run: |
+          mode="${{ github.event.inputs.mode }}"
+          if [ -z "$mode" ]; then
+            # A push: the no-mods pass too when Weld's weaving (src/) changed, or when that can't be told.
+            before="${{ github.event.before }}"
+            if [ -z "$before" ] || [ "$before" = "0000000000000000000000000000000000000000" ] \
+               || ! git cat-file -e "$before" 2>/dev/null || git diff --name-only "$before" HEAD | grep -q '^src/'; then
+              mode=weld
+            else
+              mode=step
+            fi
+          fi
+          case "$mode" in step) flags="" ;; weld) flags="--weld" ;; full) flags="--full" ;; esac
+          echo "flags=$flags" >> "$GITHUB_OUTPUT"
+          rev=$(python3 -c "import tomllib; print(tomllib.load(open('weld.toml','rb'))['servers']['steel']['rev'])")
+          echo "rev=$rev" >> "$GITHUB_OUTPUT"
+          echo "Mode: $mode; SteelMC $rev"
+
+      - uses: Swatinem/rust-cache@v2
+        with:
+          workspaces: |
+            . -> target
+            steel-check -> target
+          cache-on-failure: true
+
+      # Plain SteelMC's results and its saved bench, kept per SteelMC commit and harness.
+      - name: Restore upstream's saved results
+        id: restore
+        uses: actions/cache/restore@v4
+        with:
+          path: |
+            steel-check/target/weld-check/upstream-baseline.txt
+            steel-check/target/criterion
+          # Entries can't be overwritten, so each save is unique and this takes the newest with the prefix.
+          key: upstream-${{ steps.mode.outputs.rev }}-${{ hashFiles('check/steel/**') }}-${{ github.run_id }}
+          restore-keys: upstream-${{ steps.mode.outputs.rev }}-${{ hashFiles('check/steel/**') }}-
+
+      - run: cargo build --release
+      - run: ./target/release/weld steel fetch
+      - name: weld steel check ${{ steps.mode.outputs.flags }}
+        run: ./target/release/weld steel check ${{ steps.mode.outputs.flags }}
+
+      # Only when this run made them (nothing was restored) and they exist.
+      - name: Save upstream's results
+        if: always() && steps.restore.outputs.cache-matched-key == '' && hashFiles('steel-check/target/weld-check/upstream-baseline.txt') != ''
+        uses: actions/cache/save@v4
+        with:
+          path: |
+            steel-check/target/weld-check/upstream-baseline.txt
+            steel-check/target/criterion
+          key: upstream-${{ steps.mode.outputs.rev }}-${{ hashFiles('check/steel/**') }}-${{ github.run_id }}
+
+      - name: Report
+        if: always()
+        run: cat steel-check/target/weld-check/report.txt >> "$GITHUB_STEP_SUMMARY" || echo "No report (the check stopped early; see the logs)" >> "$GITHUB_STEP_SUMMARY"
+
+      - name: Keep the logs
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: check-logs
+          path: |
+            steel-check/target/weld-check/*.log
+            steel-check/target/weld-check/report.txt
+          if-no-files-found: ignore

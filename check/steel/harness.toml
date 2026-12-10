@@ -2,9 +2,9 @@
 # way in all three passes (plain SteelMC, woven without mods, woven with mods), so it can't make a
 # difference between them. A normal `weld steel patch` never adds it.
 
-# The chunk-encoding bench loads real chunks from this world: copied once into check/steel/world/
-# (not in git), so every check measures the same chunks even as the world is played.
-world = "steel-run/saves/minecraft/worlds/overworld/region"
+# The chunk-encoding bench loads real chunks from this world: one region of the test world (spawn, up to 1,024
+# chunks), committed so every check, here or on GitHub, measures the same chunks. Each run gets a fresh copy.
+world = "check/steel/bench-world"
 
 [files]
 # A child module of `chunk_sender`, so it can build a `PreparedChunk` (its `readiness` is private).

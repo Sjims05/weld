@@ -28,8 +28,8 @@ const SLOWER_LIMIT_PERCENT: f64 = 2.0;
 #[derive(Deserialize, Default)]
 #[serde(deny_unknown_fields)]
 struct Harness {
-    /// A folder of region files, relative to Weld's folder, copied once into `check/<server>/world`
-    /// so every check measures the same chunks. The benches get that copy as `WELD_CHECK_WORLD`.
+    /// A folder of region files, relative to Weld's folder. Each run copies it into the check's build
+    /// folder (loading may rewrite a chunk), and the benches get that copy as `WELD_CHECK_WORLD`.
     world: Option<String>,
     /// Files added in every pass: server path -> file in the harness folder.
     #[serde(default)]
@@ -77,7 +77,7 @@ pub fn run(name: &str, server: &Server, root: &Path, upstream: &Path, check_work
     let harness_text = fs::read_to_string(dir.join("harness.toml")).unwrap_or_default();
     let harness: Harness = toml::from_str(&harness_text).context("reading the check harness")?;
     let world = match &harness.world {
-        Some(source) => Some(snapshot_world(&root.join(source), &dir.join("world"))?),
+        Some(source) => Some(copy_world(&root.join(source), &check_work.join("target/weld-check/world"))?),
         None => None,
     };
     let logs = check_work.join("target/weld-check");
@@ -85,7 +85,7 @@ pub fn run(name: &str, server: &Server, root: &Path, upstream: &Path, check_work
     let started = std::time::Instant::now();
 
     // Plain upstream's results only change with upstream or the harness: reuse them while both stay the same.
-    let key = baseline_key(upstream, &dir, &harness, &harness_text)?;
+    let key = baseline_key(root, upstream, &dir, &harness, &harness_text)?;
     let saved = if opts.full { None } else { load_baseline(check_work, &key, !harness.bench.is_empty()) };
     let mut passes = Vec::new();
     let mut plan: Vec<(&'static str, Option<&[Mod]>)> = Vec::new();
@@ -130,18 +130,26 @@ pub fn run(name: &str, server: &Server, root: &Path, upstream: &Path, check_work
     Ok(())
 }
 
-/// What plain upstream's saved results depend on: upstream's commit and the harness's content.
-fn baseline_key(upstream: &Path, dir: &Path, h: &Harness, harness_text: &str) -> Result<String> {
+/// What plain upstream's saved results depend on: upstream's commit and the harness's content (its
+/// files and the bench world included).
+fn baseline_key(root: &Path, upstream: &Path, dir: &Path, h: &Harness, harness_text: &str) -> Result<String> {
     let out = Command::new("git").arg("-C").arg(upstream).args(["rev-parse", "HEAD"]).output()?;
     let commit = String::from_utf8_lossy(&out.stdout).trim().to_string();
     if commit.is_empty() {
         bail!("can't read upstream's git commit in {}", upstream.display());
     }
-    let mut hashed = harness_text.to_string();
+    let mut hashed = harness_text.as_bytes().to_vec();
     for from in h.files.values() {
-        hashed += &fs::read_to_string(dir.join(from)).unwrap_or_default();
+        hashed.extend(fs::read(dir.join(from)).unwrap_or_default());
     }
-    Ok(format!("{commit} {:016x}", fnv(hashed.as_bytes())))
+    if let Some(world) = &h.world {
+        let mut files: Vec<_> = WalkDir::new(root.join(world)).into_iter().flatten().filter(|e| e.file_type().is_file()).collect();
+        files.sort_by_key(|e| e.path().to_path_buf());
+        for f in files {
+            hashed.extend(fs::read(f.path())?);
+        }
+    }
+    Ok(format!("{commit} {:016x}", fnv(&hashed)))
 }
 
 /// A hash that stays the same across Rust versions (unlike `DefaultHasher`).
@@ -179,18 +187,16 @@ fn load_baseline(work: &Path, key: &str, has_benches: bool) -> Option<Pass> {
     Some(Pass { name: "upstream", tests, benches: BTreeMap::new(), flint })
 }
 
-/// Copies the region files once, so later checks measure the same chunks even as the world is played.
-fn snapshot_world(source: &Path, dest: &Path) -> Result<PathBuf> {
-    if !dest.exists() {
-        println!("weld check: copying the bench world from {} (once)", source.display());
-        for entry in WalkDir::new(source) {
-            let entry = entry?;
-            let to = dest.join(entry.path().strip_prefix(source)?);
-            if entry.file_type().is_dir() {
-                fs::create_dir_all(&to)?;
-            } else {
-                fs::copy(entry.path(), &to)?;
-            }
+/// A fresh copy of the bench world for this run.
+fn copy_world(source: &Path, dest: &Path) -> Result<PathBuf> {
+    let _ = fs::remove_dir_all(dest);
+    for entry in WalkDir::new(source) {
+        let entry = entry?;
+        let to = dest.join(entry.path().strip_prefix(source)?);
+        if entry.file_type().is_dir() {
+            fs::create_dir_all(&to)?;
+        } else {
+            fs::copy(entry.path(), &to)?;
         }
     }
     Ok(dest.to_path_buf())

@@ -15,6 +15,11 @@ pub struct Config {
 #[serde(deny_unknown_fields)]
 pub struct Server {
     pub upstream: PathBuf,
+    /// Where the server's source comes from, and the commit Weld is built against (`weld <server> fetch`).
+    #[serde(default)]
+    pub repo: Option<String>,
+    #[serde(default)]
+    pub rev: Option<String>,
     pub work: PathBuf,
     /// Crate the mods are compiled into, relative to the server root.
     pub core_crate: String,

@@ -27,7 +27,7 @@ use std::time::Instant;
 
 use config::{Config, Mod, Server};
 
-const USAGE: &str = "usage: weld <server> [patch [--full] | cargo <args> | test | check]
+const USAGE: &str = "usage: weld <server> [patch [--full] | cargo <args> | test | check | fetch]
 
   patch        weave the mods into the work copy (the default)
   --full       compare every file again instead of trusting the last run
@@ -37,7 +37,8 @@ const USAGE: &str = "usage: weld <server> [patch [--full] | cargo <args> | test 
                of its own (development can go on meanwhile; see check/<server>/harness.toml).
                Plain upstream's results are saved and reused until upstream changes.
     --weld     also the no-mods pass (after a change to Weld's weaving)
-    --full     every pass, upstream again too";
+    --full     every pass, upstream again too
+  fetch        check out the server at the commit weld.toml pins (cloning it if needed)";
 
 fn main() -> Result<()> {
     let args: Vec<String> = std::env::args().skip(1).collect();
@@ -53,12 +54,33 @@ fn main() -> Result<()> {
     };
     let upstream = root.join(&server.upstream);
     let work = root.join(&server.work);
+    let command = args.get(1).map(String::as_str);
+    if command == Some("fetch") {
+        return fetch(server, &upstream);
+    }
     if !upstream.join("Cargo.toml").exists() {
-        bail!("no checkout of `{name}` at {}", upstream.display());
+        bail!("no checkout of `{name}` at {} (`weld {name} fetch` makes one)", upstream.display());
+    }
+    if let Some(rev) = &server.rev {
+        let head = git_head(&upstream);
+        if head.as_deref() != Some(rev.as_str()) {
+            println!(
+                "weld: warning: {} is at {}, but weld.toml pins {rev} (`weld {name} fetch` checks it out)",
+                server.upstream.display(),
+                head.as_deref().unwrap_or("an unknown commit")
+            );
+        }
+    }
+
+    let mods = config::load_mods(&root.join("mods").join(name))?;
+    // The check weaves into a copy of its own, so the work copy is left as it is.
+    if command == Some("check") {
+        let check_work = root.join(server.check_work.clone().unwrap_or_else(|| format!("{}-check", server.work.display()).into()));
+        let opts = check::Options { full: args.iter().any(|a| a == "--full"), weld: args.iter().any(|a| a == "--weld") };
+        return check::run(name, server, &root, &upstream, &check_work, &mods, &opts);
     }
 
     let started = Instant::now();
-    let mods = config::load_mods(&root.join("mods").join(name))?;
     let woven = weave::weave(&upstream, server, &mods)?;
     let full = args.iter().any(|a| a == "--full");
     let synced = sync::sync_tree(&upstream, &work, &woven.files, full)?;
@@ -76,17 +98,45 @@ fn main() -> Result<()> {
         println!("weld:   {note}");
     }
 
-    match args.get(1).map(String::as_str) {
+    match command {
         None | Some("patch" | "--full") => Ok(()),
         Some("cargo") => exit_with(cargo(&work).args(&args[2..])),
         Some("test") => test(server, &upstream, &work, &mods),
-        Some("check") => {
-            let check_work = root.join(server.check_work.clone().unwrap_or_else(|| format!("{}-check", server.work.display()).into()));
-            let opts = check::Options { full: args.iter().any(|a| a == "--full"), weld: args.iter().any(|a| a == "--weld") };
-            check::run(name, server, &root, &upstream, &check_work, &mods, &opts)
-        }
         Some(other) => bail!("unknown command `{other}`\n\n{USAGE}"),
     }
+}
+
+/// The commit a checkout is at.
+fn git_head(dir: &Path) -> Option<String> {
+    let out = Command::new("git").arg("-C").arg(dir).args(["rev-parse", "HEAD"]).output().ok()?;
+    out.status.success().then(|| String::from_utf8_lossy(&out.stdout).trim().to_string())
+}
+
+/// Checks out the server at the commit `weld.toml` pins, cloning it first if there's no checkout.
+fn fetch(server: &Server, upstream: &Path) -> Result<()> {
+    let (Some(repo), Some(rev)) = (&server.repo, &server.rev) else {
+        bail!("weld.toml gives this server no `repo` and `rev` to fetch");
+    };
+    let git = |args: &[&str]| -> Result<()> {
+        let status = Command::new("git").arg("-C").arg(upstream).args(args).status()?;
+        if !status.success() {
+            bail!("git {} failed", args.join(" "));
+        }
+        Ok(())
+    };
+    if git_head(upstream).as_deref() == Some(rev.as_str()) {
+        println!("weld: {} is already at {rev}", upstream.display());
+        return Ok(());
+    }
+    if !upstream.join(".git").exists() {
+        fs::create_dir_all(upstream)?;
+        git(&["init", "-q"])?;
+        git(&["remote", "add", "origin", repo])?;
+    }
+    git(&["fetch", "-q", "--depth", "1", "origin", rev])?;
+    git(&["checkout", "-q", "--detach", "FETCH_HEAD"])?;
+    println!("weld: {} is now at {rev}", upstream.display());
+    Ok(())
 }
 
 /// Cargo in the work copy, with the server's own toolchain: when Weld itself runs through

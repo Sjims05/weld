@@ -12,6 +12,9 @@ entry_target = "PumpkinServer::init_plugins"
 
 [servers.steel]
 upstream = "steel-upstream"                 # untouched checkout of Steel-Foundation/SteelMC
+# The SteelMC commit Weld is built and checked against (`weld steel fetch` checks it out; the GitHub check uses it).
+repo = "https://github.com/Steel-Foundation/SteelMC.git"
+rev = "b28464f2ab68d962203d78fe09e57036d3844a70"
 work = "steel-work"
 core_crate = "steel-core"
 core_name = "steel_core"
