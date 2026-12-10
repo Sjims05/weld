@@ -97,7 +97,7 @@ fn mods_rs(server: &Server, mods: &[Mod]) -> String {
     // The mods' `register` functions, in load order, for weld_api's registration hook.
     if mods.iter().any(|m| m.id() == "weld_api") {
         s += "\n/// The mods that register content, in load order (run by `weld_api` while the registry is built).\n\
-              pub const REGISTER: &[(&str, fn(&mut weld_api::Registrar))] = &[\n";
+              pub const REGISTER: &[(&str, fn(&mut weld_api::Registrar<'_>))] = &[\n";
         for m in mods.iter().filter(|m| m.manifest.register) {
             s += &format!("    (\"{0}\", {0}::register),\n", m.id());
         }

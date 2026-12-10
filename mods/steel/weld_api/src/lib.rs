@@ -2,51 +2,590 @@
 //!
 //! - `steel_utils::weld` (see `insert/`): the decode scope, for save safety.
 //! - `steel_registry::weld`: the registration hook. A mod with `register = true` in its `mod.toml` has a
-//!   `pub fn register(reg: &mut Registrar)`; Weld calls them in load order while the registry is built.
+//!   `pub fn register(reg: &mut Registrar)`; Weld calls them in load order while the registry is built,
+//!   after every vanilla block and item and before the registry is frozen (design, phase 2 §1).
+//!
+//! ```ignore
+//! pub fn register(reg: &mut Registrar) {
+//!     let ore = reg.block("ruby_ore")
+//!         .copy_of("minecraft:diamond_ore")      // start from a vanilla block's settings
+//!         .looks_like("minecraft:redstone_ore")  // what vanilla clients are shown
+//!         .strength(4.0)
+//!         .register();
+//!     reg.block_item(ore);
+//!     reg.item("ruby").copy_of("minecraft:diamond").looks_like("minecraft:emerald").register();
+//!     reg.block_tag("minecraft:mineable/pickaxe", ore);
+//! }
+//! ```
+//!
+//! Mistakes (an unknown `copy_of`, a name used twice, too many block states, a panic) are collected,
+//! not stopped at one by one: after every mod has run, the server stops with the whole list, each
+//! naming its mod.
 
+use std::panic::{AssertUnwindSafe, catch_unwind};
 use std::sync::OnceLock;
 
-use steel_registry::Registry;
+use steel_registry::blocks::behavior::BlockConfig;
+use steel_registry::blocks::{Block, BlockRef};
+use steel_registry::data_components::vanilla_components::{ITEM_MODEL, ITEM_NAME};
+use steel_registry::items::{Item, ItemRef};
+use steel_registry::sound_types::SoundType;
+use steel_registry::{Registry, RegistryEntry, RegistryExt, TaggedRegistryExt};
+use steel_utils::Identifier;
+use text_components::TextComponent;
 
-/// What a mod's `register` gets: the registry being built, and which mod is registering (so errors
-/// and duplicates name it). Building blocks and items through it comes next (design, phase 2 §1).
+/// The highest number of block states the registry can hold: state ids are `u16`, and SteelMC adds
+/// without overflow checks in release builds, so going past it would silently corrupt ids.
+const MAX_STATES: u32 = u16::MAX as u32;
+
+/// Whether a look-alike pair is a block or an item.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Kind {
+    Block,
+    Item,
+}
+
+/// A modded block or item and the vanilla one that clients without the mod are shown instead
+/// (used by the translation step).
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct LookAlike {
+    pub kind: Kind,
+    pub modded: Identifier,
+    pub vanilla: Identifier,
+}
+
+/// A block a mod registered. Pass it to `block_item`, `block_tag` and (later) behaviours. If its
+/// registration failed, the error is already reported and anything done with it is skipped.
+#[derive(Debug, Clone, Copy)]
+pub struct ModBlock(Option<usize>);
+
+impl ModBlock {
+    /// The registered block, if its registration succeeded.
+    #[must_use]
+    pub fn get(self) -> Option<BlockRef> {
+        self.0.and_then(|i| REGISTERED.get().map(|r| r.blocks[i]))
+    }
+}
+
+/// An item a mod registered.
+#[derive(Debug, Clone, Copy)]
+pub struct ModItem(Option<ItemRef>);
+
+impl ModItem {
+    /// The registered item, if its registration succeeded.
+    #[must_use]
+    pub const fn get(self) -> Option<ItemRef> {
+        self.0
+    }
+}
+
+/// What registration produced, kept for the rest of the run.
+#[derive(Debug, Default)]
+pub struct Registered {
+    /// The mods whose `register` ran, in load order.
+    pub mods: Vec<&'static str>,
+    /// How many blocks, block states and items vanilla has: every id at or past these is modded.
+    pub vanilla_blocks: usize,
+    pub vanilla_states: u16,
+    pub vanilla_items: usize,
+    /// The modded blocks, in registration order.
+    pub blocks: Vec<BlockRef>,
+    /// The modded items, in registration order.
+    pub items: Vec<ItemRef>,
+    /// What vanilla clients are shown instead of each modded block and item.
+    pub look_alikes: Vec<LookAlike>,
+}
+
+static REGISTERED: OnceLock<Registered> = OnceLock::new();
+
+/// What registration produced; `None` until the registry has been built.
+#[must_use]
+pub fn registered() -> Option<&'static Registered> {
+    REGISTERED.get()
+}
+
+/// The modded block info a `ModBlock` points to.
+struct BlockInfo {
+    block: BlockRef,
+    name: String,
+    copy_of: BlockRef,
+    looks_like: BlockRef,
+}
+
+/// What a mod's `register` gets: the registry being built, and which mod is registering.
 pub struct Registrar<'a> {
     registry: &'a mut Registry,
     owner: &'static str,
+    errors: Vec<String>,
+    out: Registered,
+    infos: Vec<BlockInfo>,
 }
 
-impl Registrar<'_> {
+impl<'a> Registrar<'a> {
+    fn new(registry: &'a mut Registry) -> Self {
+        let out = Registered {
+            vanilla_blocks: registry.blocks.len(),
+            vanilla_states: registry.blocks.next_state_id,
+            vanilla_items: registry.items.len(),
+            ..Registered::default()
+        };
+        Self { registry, owner: "", errors: Vec::new(), out, infos: Vec::new() }
+    }
+
     /// The mod whose `register` is running.
     #[must_use]
-    pub fn owner(&self) -> &'static str {
+    pub const fn owner(&self) -> &'static str {
         self.owner
     }
 
-    /// How many blocks the registry has so far (vanilla's, then each mod's in load order).
+    fn error(&mut self, message: impl std::fmt::Display) {
+        self.errors.push(format!("mod `{}`: {message}", self.owner));
+    }
+
+    /// The key for one of this mod's names, or an error if the name isn't a valid path.
+    fn own_key(&mut self, name: &str) -> Option<Identifier> {
+        let valid = !name.is_empty()
+            && name.chars().all(|c| matches!(c, 'a'..='z' | '0'..='9' | '_' | '-' | '.' | '/'));
+        if !valid {
+            let owner = self.owner;
+            self.error(format_args!(
+                "\"{name}\" is not a valid name (use a-z, 0-9, _ - . /; the `{owner}:` prefix is added for you)"
+            ));
+            return None;
+        }
+        Some(Identifier::new(self.owner, name.to_owned()))
+    }
+
+    fn vanilla_block_named(&mut self, key: &str, what: &str) -> Option<BlockRef> {
+        let found = key.parse::<Identifier>().ok().and_then(|id| self.registry.blocks.by_key(&id));
+        match found {
+            Some(b) if b.id() < self.out.vanilla_blocks => Some(b),
+            _ => {
+                self.error(format_args!("{what} \"{key}\" is not a vanilla block"));
+                None
+            }
+        }
+    }
+
+    fn vanilla_item_named(&mut self, key: &str, what: &str) -> Option<ItemRef> {
+        let found = key.parse::<Identifier>().ok().and_then(|id| self.registry.items.by_key(&id));
+        match found {
+            Some(i) if i.id() < self.out.vanilla_items => Some(i),
+            _ => {
+                self.error(format_args!("{what} \"{key}\" is not a vanilla item"));
+                None
+            }
+        }
+    }
+
+    /// A vanilla block by key (e.g. "minecraft:stone"), for mods that need one while registering.
+    /// Mods must not use `REGISTRY` here: it isn't published until registration ends.
     #[must_use]
-    pub fn block_count(&self) -> usize {
-        self.registry.blocks.iter().count()
+    pub fn vanilla_block(&self, key: &str) -> Option<BlockRef> {
+        let id = key.parse::<Identifier>().ok()?;
+        self.registry.blocks.by_key(&id).filter(|b| b.id() < self.out.vanilla_blocks)
+    }
+
+    /// A vanilla item by key (e.g. "minecraft:diamond").
+    #[must_use]
+    pub fn vanilla_item(&self, key: &str) -> Option<ItemRef> {
+        let id = key.parse::<Identifier>().ok()?;
+        self.registry.items.by_key(&id).filter(|i| i.id() < self.out.vanilla_items)
+    }
+
+    /// Starts a new block, `<mod id>:<name>`. Needs `copy_of`; finish with `register()`.
+    pub fn block(&mut self, name: &str) -> BlockBuilder<'_, 'a> {
+        BlockBuilder {
+            reg: self,
+            name: name.to_owned(),
+            display: None,
+            copy_of: None,
+            looks_like: None,
+            changes: Vec::new(),
+            loot: Loot::Copied,
+        }
+    }
+
+    /// Starts a new item, `<mod id>:<name>`. Needs `copy_of`; finish with `register()`.
+    pub fn item(&mut self, name: &str) -> ItemBuilder<'_, 'a> {
+        ItemBuilder { reg: self, name: name.to_owned(), display: None, copy_of: None, looks_like: None }
+    }
+
+    /// Adds the item form of a block (what's held and placed). It copies the item of the block's
+    /// `copy_of`, and is shown as the item of the block's look-alike.
+    pub fn block_item(&mut self, block: ModBlock) -> ModItem {
+        let Some(i) = block.0 else { return ModItem(None) };
+        let info = &self.infos[i];
+        let (block, name) = (info.block, info.name.clone());
+        let source = self.registry.items.by_block(info.copy_of);
+        let shown = self.registry.items.by_block(info.looks_like);
+        if self.registry.items.by_key(&block.key).is_some() {
+            self.error(format_args!("\"{}\" already has an item", block.key));
+            return ModItem(None);
+        }
+        let mut item = Item::from_block(block, TextComponent::plain(name));
+        Self::copy_components(&mut item, source, shown);
+        let item: ItemRef = Box::leak(Box::new(item));
+        self.registry.items.register(item);
+        self.registry.items.register_block_item(block, item);
+        self.out.items.push(item);
+        self.out.look_alikes.push(LookAlike { kind: Kind::Item, modded: item.key.clone(), vanilla: shown.key.clone() });
+        ModItem(Some(item))
+    }
+
+    /// Copies a vanilla item's components, keeping the new item's name; the model is the look-alike's,
+    /// so clients without the mod's resource pack draw something real.
+    fn copy_components(item: &mut Item, source: ItemRef, shown: ItemRef) {
+        let name = item.components.get_ref(ITEM_NAME).cloned();
+        item.components = source.components.clone();
+        item.components.set(ITEM_NAME, name);
+        item.components.set(ITEM_MODEL, shown.components.get_ref(ITEM_MODEL).cloned());
+    }
+
+    /// Adds a block to a block tag that already exists (e.g. "minecraft:mineable/pickaxe").
+    pub fn block_tag(&mut self, tag: &str, block: ModBlock) {
+        let Some(i) = block.0 else { return };
+        let key = self.infos[i].block.key.clone();
+        let Some(tag_id) = tag.parse::<Identifier>().ok().filter(|t| self.registry.blocks.tag_keys().any(|k| k == t))
+        else {
+            self.error(format_args!("block tag \"{tag}\" doesn't exist"));
+            return;
+        };
+        self.registry.blocks.modify_tag(&tag_id, |mut keys| {
+            keys.push(key);
+            keys
+        });
+    }
+
+    /// Adds an item to an item tag that already exists (e.g. "minecraft:gems"... any vanilla item tag).
+    pub fn item_tag(&mut self, tag: &str, item: ModItem) {
+        let Some(item) = item.0 else { return };
+        let Some(tag_id) = tag.parse::<Identifier>().ok().filter(|t| self.registry.items.tag_keys().any(|k| k == t))
+        else {
+            self.error(format_args!("item tag \"{tag}\" doesn't exist"));
+            return;
+        };
+        let key = item.key.clone();
+        self.registry.items.modify_tag(&tag_id, |mut keys| {
+            keys.push(key);
+            keys
+        });
     }
 }
 
-/// The mods whose `register` ran, in order; `None` until the registry has been built.
-static REGISTERED: OnceLock<Vec<&'static str>> = OnceLock::new();
-
-/// Which mods registered, in order, once the registry has been built (for tests and the startup log).
-#[must_use]
-pub fn registered_mods() -> Option<&'static [&'static str]> {
-    REGISTERED.get().map(Vec::as_slice)
+/// What a copied block drops.
+enum Loot {
+    /// The same as the block it copies.
+    Copied,
+    /// A vanilla block's loot table.
+    Like(String),
+    /// Nothing.
+    Nothing,
 }
 
-/// Runs every mod's `register` (`super::REGISTER` is generated by Weld, in load order).
+/// A block being built; see `Registrar::block`.
+#[must_use = "finish the block with .register()"]
+pub struct BlockBuilder<'r, 'a> {
+    reg: &'r mut Registrar<'a>,
+    name: String,
+    display: Option<String>,
+    copy_of: Option<String>,
+    looks_like: Option<String>,
+    changes: Vec<Box<dyn FnOnce(&mut BlockConfig)>>,
+    loot: Loot,
+}
+
+impl BlockBuilder<'_, '_> {
+    /// The vanilla block to start from: its settings, shapes, light, sounds, properties (and so its
+    /// states) and drops. Required.
+    pub fn copy_of(mut self, key: &str) -> Self {
+        self.copy_of = Some(key.to_owned());
+        self
+    }
+
+    /// The vanilla block clients without the mod are shown. Defaults to `copy_of`.
+    pub fn looks_like(mut self, key: &str) -> Self {
+        self.looks_like = Some(key.to_owned());
+        self
+    }
+
+    /// The name players see on its item. Defaults to the name in title case ("ruby_ore" → "Ruby Ore").
+    pub fn name(mut self, display: &str) -> Self {
+        self.display = Some(display.to_owned());
+        self
+    }
+
+    /// Hardness and blast resistance together, as vanilla's `strength(x)` does.
+    pub fn strength(self, value: f32) -> Self {
+        self.configure(move |c| {
+            c.destroy_time = value;
+            c.explosion_resistance = value;
+        })
+    }
+
+    /// How long it takes to break.
+    pub fn hardness(self, value: f32) -> Self {
+        self.configure(move |c| c.destroy_time = value)
+    }
+
+    /// How well it stands up to explosions.
+    pub fn blast_resistance(self, value: f32) -> Self {
+        self.configure(move |c| c.explosion_resistance = value)
+    }
+
+    /// How slippery it is (vanilla 0.6; ice 0.98).
+    pub fn friction(self, value: f32) -> Self {
+        self.configure(move |c| c.friction = value)
+    }
+
+    /// Whether it drops anything only when broken with the right tool.
+    pub fn requires_tool(self, value: bool) -> Self {
+        self.configure(move |c| c.requires_correct_tool_for_drops = value)
+    }
+
+    /// Its sounds (one of `steel_registry::sound_types`).
+    pub fn sound(self, sound: SoundType) -> Self {
+        self.configure(move |c| c.sound_type = sound)
+    }
+
+    /// Drops what a vanilla block drops (e.g. "minecraft:stone").
+    pub fn drops_like(mut self, key: &str) -> Self {
+        self.loot = Loot::Like(key.to_owned());
+        self
+    }
+
+    /// Drops nothing.
+    pub fn drops_nothing(mut self) -> Self {
+        self.loot = Loot::Nothing;
+        self
+    }
+
+    /// Any other setting, on SteelMC's `BlockConfig` (native mods only).
+    pub fn configure(mut self, change: impl FnOnce(&mut BlockConfig) + 'static) -> Self {
+        self.changes.push(Box::new(change));
+        self
+    }
+
+    /// Adds the block. On a mistake the error is recorded (and reported once registration ends) and
+    /// the returned handle is empty.
+    pub fn register(self) -> ModBlock {
+        let reg = self.reg;
+        let Some(key) = reg.own_key(&self.name) else { return ModBlock(None) };
+        let Some(copy_key) = self.copy_of else {
+            reg.error(format_args!("block \"{key}\" needs `copy_of` (the vanilla block it starts from)"));
+            return ModBlock(None);
+        };
+        let Some(source) = reg.vanilla_block_named(&copy_key, &format!("block \"{key}\": copy_of")) else {
+            return ModBlock(None);
+        };
+        let looks_like = match &self.looks_like {
+            None => source,
+            Some(k) => match reg.vanilla_block_named(k, &format!("block \"{key}\": looks_like")) {
+                Some(b) => b,
+                None => return ModBlock(None),
+            },
+        };
+        if reg.registry.blocks.by_key(&key).is_some() {
+            reg.error(format_args!("block \"{key}\" is registered twice"));
+            return ModBlock(None);
+        }
+        let states = u32::from(source.state_count());
+        let used = u32::from(reg.registry.blocks.next_state_id);
+        if used + states > MAX_STATES {
+            reg.error(format_args!(
+                "block \"{key}\" needs {states} block state(s), but only {} of the {MAX_STATES} are left",
+                MAX_STATES - used
+            ));
+            return ModBlock(None);
+        }
+        let loot = match self.loot {
+            // `None` would mean "minecraft:blocks/<our name>", which doesn't exist: point at the source's.
+            Loot::Copied => Some(source.config.loot_table.cloned().unwrap_or_else(|| default_loot(source))),
+            Loot::Like(k) => match reg.vanilla_block_named(&k, &format!("block \"{key}\": drops_like")) {
+                Some(b) => Some(b.config.loot_table.cloned().unwrap_or_else(|| default_loot(b))),
+                None => return ModBlock(None),
+            },
+            Loot::Nothing => Some(Identifier::new(reg.owner, "blocks/none")),
+        };
+        let mut config = copy_config(&source.config);
+        config.loot_table = loot.map(|l| &*Box::leak(Box::new(l)));
+        for change in self.changes {
+            change(&mut config);
+        }
+        let display = self.display.unwrap_or_else(|| title_case(&self.name));
+        let block: BlockRef = Box::leak(Box::new(copy_block(source, key.clone(), config)));
+        reg.registry.blocks.register(block);
+        reg.out.blocks.push(block);
+        reg.out.look_alikes.push(LookAlike { kind: Kind::Block, modded: key, vanilla: looks_like.key.clone() });
+        reg.infos.push(BlockInfo { block, name: display, copy_of: source, looks_like });
+        ModBlock(Some(reg.infos.len() - 1))
+    }
+}
+
+/// A vanilla block's own loot table key, when its config doesn't name one.
+fn default_loot(block: BlockRef) -> Identifier {
+    Identifier::vanilla(format!("blocks/{}", block.key.path))
+}
+
+/// An item being built; see `Registrar::item`.
+#[must_use = "finish the item with .register()"]
+pub struct ItemBuilder<'r, 'a> {
+    reg: &'r mut Registrar<'a>,
+    name: String,
+    display: Option<String>,
+    copy_of: Option<String>,
+    looks_like: Option<String>,
+}
+
+impl ItemBuilder<'_, '_> {
+    /// The vanilla item to start from (its components: stack size, food, tool, ...). Required.
+    pub fn copy_of(mut self, key: &str) -> Self {
+        self.copy_of = Some(key.to_owned());
+        self
+    }
+
+    /// The vanilla item clients without the mod are shown. Defaults to `copy_of`.
+    pub fn looks_like(mut self, key: &str) -> Self {
+        self.looks_like = Some(key.to_owned());
+        self
+    }
+
+    /// The name players see. Defaults to the name in title case ("ruby" → "Ruby").
+    pub fn name(mut self, display: &str) -> Self {
+        self.display = Some(display.to_owned());
+        self
+    }
+
+    /// Adds the item.
+    pub fn register(self) -> ModItem {
+        let reg = self.reg;
+        let Some(key) = reg.own_key(&self.name) else { return ModItem(None) };
+        let Some(copy_key) = self.copy_of else {
+            reg.error(format_args!("item \"{key}\" needs `copy_of` (the vanilla item it starts from)"));
+            return ModItem(None);
+        };
+        let Some(source) = reg.vanilla_item_named(&copy_key, &format!("item \"{key}\": copy_of")) else {
+            return ModItem(None);
+        };
+        let shown = match &self.looks_like {
+            None => source,
+            Some(k) => match reg.vanilla_item_named(k, &format!("item \"{key}\": looks_like")) {
+                Some(i) => i,
+                None => return ModItem(None),
+            },
+        };
+        if reg.registry.items.by_key(&key).is_some() {
+            reg.error(format_args!("item \"{key}\" is registered twice"));
+            return ModItem(None);
+        }
+        let display = self.display.unwrap_or_else(|| title_case(&self.name));
+        let mut item = Item::new(key.clone(), TextComponent::plain(display), source.craft_remainder.clone());
+        Registrar::copy_components(&mut item, source, shown);
+        let item: ItemRef = Box::leak(Box::new(item));
+        reg.registry.items.register(item);
+        reg.out.items.push(item);
+        reg.out.look_alikes.push(LookAlike { kind: Kind::Item, modded: key, vanilla: shown.key.clone() });
+        ModItem(Some(item))
+    }
+}
+
+/// "ruby_ore" → "Ruby Ore".
+fn title_case(name: &str) -> String {
+    let last = name.rsplit('/').next().unwrap_or(name);
+    last.split(['_', '-', '.'])
+        .filter(|w| !w.is_empty())
+        .map(|w| {
+            let mut c = w.chars();
+            c.next().map(|f| f.to_uppercase().chain(c).collect::<String>()).unwrap_or_default()
+        })
+        .collect::<Vec<_>>()
+        .join(" ")
+}
+
+/// A copy of a block's settings. Written field by field on purpose: when SteelMC adds a field, this
+/// stops compiling instead of silently leaving it out.
+const fn copy_config(c: &BlockConfig) -> BlockConfig {
+    BlockConfig {
+        has_collision: c.has_collision,
+        can_occlude: c.can_occlude,
+        explosion_resistance: c.explosion_resistance,
+        is_randomly_ticking: c.is_randomly_ticking,
+        force_solid_off: c.force_solid_off,
+        force_solid_on: c.force_solid_on,
+        push_reaction: c.push_reaction,
+        friction: c.friction,
+        speed_factor: c.speed_factor,
+        jump_factor: c.jump_factor,
+        bounce_restitution: c.bounce_restitution,
+        fall_distance_reduction: c.fall_distance_reduction,
+        dynamic_shape: c.dynamic_shape,
+        offset_type: c.offset_type,
+        max_horizontal_offset: c.max_horizontal_offset,
+        max_vertical_offset: c.max_vertical_offset,
+        destroy_time: c.destroy_time,
+        ignited_by_lava: c.ignited_by_lava,
+        liquid: c.liquid,
+        is_air: c.is_air,
+        requires_correct_tool_for_drops: c.requires_correct_tool_for_drops,
+        instrument: c.instrument,
+        replaceable: c.replaceable,
+        sound_type: c.sound_type,
+        loot_table: c.loot_table,
+    }
+}
+
+/// A new block with another block's data and its own key and config (field by field, as above).
+fn copy_block(s: &Block, key: Identifier, config: BlockConfig) -> Block {
+    Block {
+        key,
+        config,
+        properties: s.properties,
+        default_state_offset: s.default_state_offset,
+        suffocating: s.suffocating,
+        redstone_conductor: s.redstone_conductor,
+        fluid_state: s.fluid_state,
+        randomly_ticking: s.randomly_ticking,
+        light_properties: s.light_properties,
+        map_color: s.map_color,
+        collision_shape: s.collision_shape,
+        support_shape: s.support_shape,
+        outline_shape: s.outline_shape,
+        occlusion_shape: s.occlusion_shape,
+        interaction_shape: s.interaction_shape,
+        visual_shape: s.visual_shape,
+        shape_offsets: s.shape_offsets,
+        spawn_rule: s.spawn_rule,
+        spawn_signal_source: s.spawn_signal_source,
+        spawn_land_pathfinding: s.spawn_land_pathfinding,
+        id: OnceLock::new(),
+    }
+}
+
+fn panic_message(payload: &(dyn std::any::Any + Send)) -> String {
+    payload
+        .downcast_ref::<&str>()
+        .map(|s| (*s).to_owned())
+        .or_else(|| payload.downcast_ref::<String>().cloned())
+        .unwrap_or_else(|| "a panic".to_owned())
+}
+
+/// Runs every mod's `register` (`super::REGISTER` is generated by Weld, in load order), then stops
+/// the server with every mistake found, or publishes what was registered.
 fn register_all(registry: &mut Registry) {
-    let mut ran = Vec::new();
-    for (id, register) in super::REGISTER {
-        let mut reg = Registrar { registry: &mut *registry, owner: id };
-        register(&mut reg);
-        ran.push(*id);
+    let mut reg = Registrar::new(registry);
+    for &(id, register) in super::REGISTER {
+        reg.owner = id;
+        reg.out.mods.push(id);
+        if let Err(payload) = catch_unwind(AssertUnwindSafe(|| register(&mut reg))) {
+            let message = panic_message(&*payload);
+            reg.error(format_args!("`register` panicked: {message}"));
+        }
     }
-    let _ = REGISTERED.set(ran);
+    if !reg.errors.is_empty() {
+        let list = reg.errors.iter().map(|e| format!("\n  - {e}")).collect::<String>();
+        panic!("Weld: registration failed:{list}");
+    }
+    let _ = REGISTERED.set(reg.out);
 }
 
 /// Installs the registration hook before `main`, so every path that builds the registry runs it.
@@ -56,21 +595,129 @@ fn install_register_hook() {
 }
 
 pub fn init() {
-    match registered_mods() {
-        Some(mods) => log::info!("[Weld API] registration ran for {} mod(s): {}", mods.len(), mods.join(", ")),
+    match registered() {
+        Some(r) => log::info!(
+            "[Weld API] {} mod(s) registered {} block(s) and {} item(s)",
+            r.mods.len(),
+            r.blocks.len(),
+            r.items.len()
+        ),
         None => log::warn!("[Weld API] the registration hook never ran (was its constructor dropped by the linker?)"),
     }
 }
 
 #[cfg(test)]
 mod tests {
+    use steel_registry::{REGISTRY, Registry, RegistryExt};
+
     use crate::bootstrap::init_globals;
 
     #[test]
     fn the_hook_runs_when_the_registry_is_built() {
         init_globals();
-        let mods = super::registered_mods().expect("the registration hook ran");
+        let r = super::registered().expect("the registration hook ran");
         let expected: Vec<&str> = super::super::REGISTER.iter().map(|(id, _)| *id).collect();
-        assert_eq!(mods, expected.as_slice(), "every registering mod ran, in load order");
+        assert_eq!(r.mods, expected, "every registering mod ran, in load order");
+    }
+
+    #[test]
+    fn vanilla_ids_do_not_shift() {
+        init_globals();
+        let r = super::registered().expect("the registration hook ran");
+        let vanilla = Registry::new_vanilla();
+        assert_eq!(vanilla.blocks.len(), r.vanilla_blocks);
+        assert_eq!(vanilla.items.len(), r.vanilla_items);
+        assert_eq!(vanilla.blocks.next_state_id, r.vanilla_states);
+        for (id, block) in vanilla.blocks.iter() {
+            assert_eq!(REGISTRY.blocks.id_from_key(&block.key), Some(id), "{}", block.key);
+            assert_eq!(REGISTRY.blocks.get_base_state_id(block), vanilla.blocks.get_base_state_id(block));
+        }
+        for (id, item) in vanilla.items.iter() {
+            assert_eq!(REGISTRY.items.id_from_key(&item.key), Some(id), "{}", item.key);
+        }
+        for block in &r.blocks {
+            assert!(steel_registry::RegistryEntry::id(*block) >= r.vanilla_blocks, "{} is after vanilla", block.key);
+        }
+    }
+
+    /// A Registrar over a fresh vanilla registry, as mod `t`.
+    fn check(register: impl FnOnce(&mut super::Registrar)) -> Vec<String> {
+        let mut registry = Registry::new_vanilla();
+        let mut reg = super::Registrar::new(&mut registry);
+        reg.owner = "t";
+        register(&mut reg);
+        reg.errors
+    }
+
+    #[test]
+    fn a_copied_block_keeps_its_source_and_gets_the_mods_name() {
+        let mut registry = Registry::new_vanilla();
+        let vanilla_states = registry.blocks.next_state_id;
+        let mut reg = super::Registrar::new(&mut registry);
+        reg.owner = "t";
+        let ore = reg.block("ruby_ore").copy_of("minecraft:diamond_ore").looks_like("minecraft:redstone_ore").strength(4.0).register();
+        let item = reg.block_item(ore);
+        reg.block_tag("minecraft:mineable/pickaxe", ore);
+        assert!(reg.errors.is_empty(), "{:?}", reg.errors);
+        let out = std::mem::take(&mut reg.out);
+        let block = out.blocks[0];
+        assert_eq!(block.key.to_string(), "t:ruby_ore");
+        assert_eq!(block.config.destroy_time, 4.0);
+        assert_eq!(block.config.loot_table.map(ToString::to_string).as_deref(), Some("minecraft:blocks/diamond_ore"));
+        assert_eq!(registry.blocks.get_base_state_id(block).0, vanilla_states, "first modded state follows vanilla");
+        let item = item.get().expect("item registered");
+        assert_eq!(registry.items.by_block(block).key, item.key);
+        assert_eq!(
+            item.components.get_ref(super::ITEM_MODEL).map(ToString::to_string).as_deref(),
+            Some("minecraft:redstone_ore"),
+            "drawn as the look-alike's item"
+        );
+        assert_eq!(out.look_alikes[0].vanilla.to_string(), "minecraft:redstone_ore");
+        let pickaxe: steel_utils::Identifier = "minecraft:mineable/pickaxe".parse().unwrap();
+        assert!(steel_registry::TaggedRegistryExt::is_in_tag(&registry.blocks, block, &pickaxe));
+    }
+
+    #[test]
+    fn mistakes_are_collected_and_name_the_mod() {
+        let errors = check(|reg| {
+            let _ = reg.block("ore").copy_of("minecraft:diamond_or").register();
+            let _ = reg.block("Bad Name").copy_of("minecraft:stone").register();
+            let _ = reg.block("no_source").register();
+            let _ = reg.block("twice").copy_of("minecraft:stone").register();
+            let _ = reg.block("twice").copy_of("minecraft:stone").register();
+            let _ = reg.item("gem").copy_of("minecraft:diamond").looks_like("minecraft:stone_ore").register();
+            let ok = reg.block("fine").copy_of("minecraft:stone").register();
+            reg.block_tag("minecraft:no_such_tag", ok);
+        });
+        let expected = [
+            "\"minecraft:diamond_or\" is not a vanilla block",
+            "\"Bad Name\" is not a valid name",
+            "needs `copy_of`",
+            "\"t:twice\" is registered twice",
+            "\"minecraft:stone_ore\" is not a vanilla item",
+            "\"minecraft:no_such_tag\" doesn't exist",
+        ];
+        assert_eq!(errors.len(), expected.len(), "{errors:#?}");
+        for (e, want) in errors.iter().zip(expected) {
+            assert!(e.starts_with("mod `t`: ") && e.contains(want), "{e:?} should contain {want:?}");
+        }
+    }
+
+    #[test]
+    fn running_out_of_block_states_is_an_error_not_a_wrap() {
+        let mut registry = Registry::new_vanilla();
+        registry.blocks.next_state_id = u16::MAX - 1;
+        let mut reg = super::Registrar::new(&mut registry);
+        reg.owner = "t";
+        let _ = reg.block("fits").copy_of("minecraft:stone").register();
+        let _ = reg.block("too_many").copy_of("minecraft:oak_stairs").register();
+        assert_eq!(reg.errors.len(), 1, "{:?}", reg.errors);
+        assert!(reg.errors[0].contains("\"t:too_many\" needs 80 block state(s), but only 0"), "{:?}", reg.errors);
+    }
+
+    #[test]
+    fn names_are_title_cased() {
+        assert_eq!(super::title_case("ruby_ore"), "Ruby Ore");
+        assert_eq!(super::title_case("gems/blue-gem"), "Blue Gem");
     }
 }

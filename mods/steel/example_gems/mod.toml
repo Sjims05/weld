@@ -1,0 +1,7 @@
+# An example of adding blocks and items through weld_api's Registrar (design, phase 2 §1).
+id = "example_gems"
+name = "Example Gems"
+version = "0.1.0"
+license = "MIT OR Apache-2.0"
+register = true
+requires = ["weld_api"]

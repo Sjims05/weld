@@ -340,7 +340,8 @@ yes, mods ship them as data files in the `.weld` package; if not, through `weld_
   as long as the built server isn't given away. Features to keep in line: auto-install, packs, hosting, the build
   service.
 - **AGPL:** SteelMC is AGPL; a modded server build must offer its source. Weld can write the exact source (work copy
-  plus mods) as a zip next to every build, and `/weld source` links to it.
+  plus mods) as a zip next to every build, and `/weld source` links to it. Example: Alex runs a public SteelMC server with only open mods
+  (e.g. MIT): allowed, and Weld puts the "here's our code" link in front of players automatically (planned).
 
 ## 11. Pumpkin
 

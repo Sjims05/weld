@@ -159,8 +159,25 @@ pub fn __weld_init_behaviors(blocks: &mut BlockBehaviorRegistry) -> &mut BlockBe
   `Registry::new_vanilla()` (woven as `crate::weld::run_register_hook`: Weld's same-crate path rewrite, G3, in real
   code), installs the hook from a constructor, and runs the mods with `register = true` in load order (a generated
   `REGISTER` list). Checked: its test in SteelMC (`init_globals` runs the hook), and a debug build of the real
-  server logs "registration ran", so the linker kept the constructor even with many code units. Next: the
-  `Registrar`'s block and item builders.
+  server logs "registration ran", so the linker kept the constructor even with many code units.
+- **Status (2026-12-10), part 2 built:** `weld_api::Registrar` with `block(name)` and `item(name)` builders
+  (`copy_of` a vanilla one, required; `looks_like`, default `copy_of`; `name`, `strength`, `hardness`,
+  `blast_resistance`, `friction`, `requires_tool`, `sound`, `drops_like`, `drops_nothing`, `configure` for any
+  other `BlockConfig` setting), `block_item`, `block_tag`, `item_tag`, `vanilla_block`/`vanilla_item` lookups, and
+  `registered()` (vanilla counts, modded blocks and items, the look-alike list for translation). Decisions made
+  while building:
+  - a copied block keeps everything of its source, its drops included (SteelMC would otherwise look for
+    `minecraft:blocks/<our name>` and drop nothing); `drops_like`/`drops_nothing` change that;
+  - an item's model component is its look-alike's, so clients without the resource pack draw a real item;
+  - the copy is written field by field (`BlockConfig`, `Block`), so a new SteelMC field fails the build instead
+    of being silently left out;
+  - mistakes, panics included, are collected and reported together after every mod has run, then the server
+    stops; names are checked (`a-z 0-9 _ - . /`), the namespace is always the mod's id;
+  - no custom block properties yet: a copy keeps its source's properties and states.
+  Tested: unit tests on a fresh vanilla registry (copy, look-alike model, tag, first modded state follows vanilla,
+  every mistake named, running out of states), vanilla ids unchanged with mods, and an `example_gems` mod (ruby
+  ore and ruby) in SteelMC. Not tested in game: a vanilla client can't be sent a modded block until translation
+  (step 5).
 - **The state-id limit:** state ids are `u16` (`next_state_id: u16`, `BlockStateId(pub u16)`). Vanilla uses about
   30,000, leaving about 35,000 for all mods together. A block's states multiply (6 boolean properties = 64 states),
   so a big content pack can reach this. Worse, release builds have no overflow checks, so `next_state_id +=
