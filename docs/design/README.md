@@ -97,8 +97,10 @@ pass 3, woven, with mods   the same tests; failures allowed only for tests a mod
   the local checkout is elsewhere. Updating SteelMC is a change to `rev` (and a full check).
 - **The bench world** is one region of the test world (spawn), committed in `check/steel/bench-world/`, so every
   check measures the same chunks.
-- **Plain upstream's results are saved** with upstream's commit and the harness's content (on GitHub, in its cache),
-  and reused until either changes.
+- **Plain upstream's test results are saved** with upstream's commit and the harness's content (on GitHub, in its
+  cache), and reused until either changes. **Its benches run again every time:** timings only compare on the same
+  machine, and each GitHub run gets another one (the second run, comparing against the first run's machine, showed
+  everything 15–25 % "faster").
 - **Not covered yet:** tick time. SteelMC's `entity_tick` bench can be added to the harness when a step needs it.
 - **First full run (2026-12-10), 35 min** with a warm build folder (pass 1: 16 min, of which the bench 10; pass 2:
   12; pass 3: 7). Results: all 4,128 upstream tests pass with no mods, and Flint passes; with the mods, the only

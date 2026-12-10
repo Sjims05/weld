@@ -2,7 +2,8 @@
 //!
 //! Up to three passes, in a copy of the server of its own (`check_work`, so development can go on in
 //! the normal work copy meanwhile), one after another so they share one build folder:
-//! 1. plain upstream: the baseline, saved and reused until upstream or the harness changes;
+//! 1. plain upstream: the baseline. Its test results are saved and reused until upstream or the harness
+//!    changes; its benches run again every time, since timings only compare on the same machine;
 //! 2. woven with no mods: every test that passes upstream must pass, and the benches must be
 //!    within noise;
 //! 3. woven with the mods: every test that passes upstream must still pass, except the ones a mod
@@ -84,36 +85,44 @@ pub fn run(name: &str, server: &Server, root: &Path, upstream: &Path, check_work
     fs::create_dir_all(&logs)?;
     let started = std::time::Instant::now();
 
-    // Plain upstream's results only change with upstream or the harness: reuse them while both stay the same.
+    // Plain upstream's test results only change with upstream or the harness: reuse them while both stay
+    // the same. Its benches are always run again: timings only compare on the same machine at about the
+    // same time (each GitHub run gets another machine).
     let key = baseline_key(root, upstream, &dir, &harness, &harness_text)?;
-    let saved = if opts.full { None } else { load_baseline(check_work, &key, !harness.bench.is_empty()) };
+    let saved = if opts.full { None } else { load_baseline(check_work, &key) };
     let mut passes = Vec::new();
-    let mut plan: Vec<(&'static str, Option<&[Mod]>)> = Vec::new();
+    let mut plan: Vec<(&'static str, Option<&[Mod]>, bool)> = Vec::new();
     match saved {
         Some(pass) => {
-            println!("weld check: plain upstream's results are saved for this upstream commit; reusing them");
+            println!("weld check: plain upstream's test results are saved for this upstream commit; reusing them");
             passes.push(pass);
+            if !harness.bench.is_empty() {
+                plan.push(("upstream", None, false));
+            }
         }
-        None => plan.push(("upstream", None)),
+        None => plan.push(("upstream", None, true)),
     }
     if opts.full || opts.weld {
-        plan.push(("no mods", Some(&[])));
+        plan.push(("no mods", Some(&[]), true));
     }
-    plan.push(("with mods", Some(mods)));
+    plan.push(("with mods", Some(mods), true));
 
-    for (pass, mods) in plan {
-        println!("weld check: pass `{pass}` (in {})", check_work.display());
+    for (pass, mods, tests) in plan {
+        let what = if tests { "pass" } else { "benches only, for" };
+        println!("weld check: {what} `{pass}` (in {})", check_work.display());
         let mut files = match mods {
             None => BTreeMap::new(),
             Some(mods) => weave::weave(upstream, server, mods)?.files,
         };
         add_harness(&harness, &dir, upstream, &mut files)?;
         sync::sync_tree(upstream, check_work, &files, false)?;
-        let result = run_pass(pass, server, check_work, &logs, &harness, world.as_deref())?;
-        if pass == "upstream" {
-            save_baseline(check_work, &key, &result)?;
+        let result = run_pass(pass, server, check_work, &logs, &harness, world.as_deref(), tests)?;
+        if tests {
+            if pass == "upstream" {
+                save_baseline(check_work, &key, &result)?;
+            }
+            passes.push(result);
         }
-        passes.push(result);
     }
 
     let changed: Vec<(String, String)> =
@@ -168,14 +177,11 @@ fn save_baseline(work: &Path, key: &str, pass: &Pass) -> Result<()> {
     Ok(())
 }
 
-/// The saved upstream pass, if it's for `key` (and criterion's saved bench baseline is still there).
-fn load_baseline(work: &Path, key: &str, has_benches: bool) -> Option<Pass> {
+/// The saved upstream test results, if they're for `key`.
+fn load_baseline(work: &Path, key: &str) -> Option<Pass> {
     let text = fs::read_to_string(work.join(BASELINE)).ok()?;
     let mut lines = text.lines();
     if lines.next()? != format!("key {key}") {
-        return None;
-    }
-    if has_benches && !WalkDir::new(work.join("target/criterion")).into_iter().flatten().any(|e| e.file_name() == "weld-upstream") {
         return None;
     }
     let flint = match lines.next()?.strip_prefix("flint ")? {
@@ -218,18 +224,31 @@ fn add_harness(h: &Harness, dir: &Path, upstream: &Path, files: &mut BTreeMap<Pa
     Ok(())
 }
 
-fn run_pass(name: &'static str, server: &Server, work: &Path, logs: &Path, h: &Harness, world: Option<&Path>) -> Result<Pass> {
+/// Runs one pass: the tests and Flint (unless `run_tests` is false), then the benches. Upstream's
+/// benches save criterion's baseline; the others compare against it.
+fn run_pass(
+    name: &'static str,
+    server: &Server,
+    work: &Path,
+    logs: &Path,
+    h: &Harness,
+    world: Option<&Path>,
+    run_tests: bool,
+) -> Result<Pass> {
     let slug = name.replace(' ', "-");
-    let log = logs.join(format!("{slug}-tests.log"));
-    println!("weld check:   cargo test --workspace (log: {})", log.display());
-    run_logged(cargo(work).args(["test", "--workspace", "--no-fail-fast"]), &log)?;
-    let tests = parse_tests(&fs::read_to_string(&log)?);
-    if tests.is_empty() {
-        bail!("no test results in {}; the build probably failed", log.display());
+    let mut tests = BTreeMap::new();
+    if run_tests {
+        let log = logs.join(format!("{slug}-tests.log"));
+        println!("weld check:   cargo test --workspace (log: {})", log.display());
+        run_logged(cargo(work).args(["test", "--workspace", "--no-fail-fast"]), &log)?;
+        tests = parse_tests(&fs::read_to_string(&log)?);
+        if tests.is_empty() {
+            bail!("no test results in {}; the build probably failed", log.display());
+        }
     }
 
     let flint = match &server.flint {
-        Some(args) if name != "with mods" => {
+        Some(args) if run_tests && name != "with mods" => {
             let log = logs.join(format!("{slug}-flint.log"));
             println!("weld check:   cargo {} (log: {})", args.join(" "), log.display());
             Some(run_logged(cargo(work).args(args), &log)?)
@@ -445,11 +464,10 @@ test steel-utils\\src\\lib.rs - foo (line 3) ... ok
         fs::create_dir_all(work.join("target/weld-check")).unwrap();
         let pass = Pass { name: "upstream", tests: parse_tests(TESTS), benches: BTreeMap::new(), flint: Some(true) };
         save_baseline(&work, "abc 1", &pass).unwrap();
-        let back = load_baseline(&work, "abc 1", false).unwrap();
+        let back = load_baseline(&work, "abc 1").unwrap();
         assert_eq!(back.tests, pass.tests);
         assert_eq!(back.flint, Some(true));
-        assert!(load_baseline(&work, "abc 2", false).is_none(), "another upstream commit runs the pass again");
-        assert!(load_baseline(&work, "abc 1", true).is_none(), "without criterion's saved bench, run it again");
+        assert!(load_baseline(&work, "abc 2").is_none(), "another upstream commit runs the pass again");
         fs::remove_dir_all(&work).unwrap();
     }
 

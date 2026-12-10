@@ -129,6 +129,7 @@ of Java mods.
 | 2026-12-10 | The no-mods check runs in tiers (each change / each step / each phase), in its own copy, with upstream's results saved | a full check takes about an hour; development carries on while it runs |
 | 2026-12-10 | The repo is public; the check runs on GitHub, on each push to main | free, unlimited and faster runners; nothing on the development PC (disk was at 35 GB free) |
 | 2026-12-10 | SteelMC is pinned by commit in `weld.toml` | the GitHub check needs to fetch exactly what Weld is built against |
+| 2026-12-10 | The check reuses upstream's test results but reruns its benches every time | timings from another GitHub machine compared 15–25 % off |
 | 2026-12-10 | Licences: accept SteelMC's AGPL (public SteelMC servers run open, compatible mods only); never share a built server with others' mods inside; never re-upload mods; no ready-made builds for other people | the licences of the servers and of mods; no exception asked of SteelMC for now |
 | 2026-12 | Panics: keep abort, name the mod; catch_unwind around event handlers later | no SteelMC behaviour change now |
 | 2026-12 | Repositories: one Rust workspace; companion, data, back end, website, creator separate | one person, interfaces still moving |
