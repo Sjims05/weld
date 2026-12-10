@@ -1,0 +1,8 @@
+# Weld Client, the client mod players need to see this server's blocks and items.
+
+# Refuse players without Weld Client (they'd see unknown blocks and items otherwise).
+require_companion = true
+
+# What a player without Weld Client is told. {link} becomes the link below.
+install_message = "This server needs Weld Client, a mod for Minecraft (Fabric) that shows its blocks and items. Install it from {link}"
+install_link = "https://github.com/weld-mc/weld-client"

@@ -131,3 +131,36 @@ file = "steel/src/main.rs"
 target = "steel_main"
 at = "head"
 hook = "run_tool"
+
+# ---- Require the companion (design, phase2 §3, "Weld Client v1") ----
+
+# The connection code lives in steel-login, which the core crate (and so this mod) can't reach.
+[[insert]]
+crate = "steel-login"
+module = "weld"
+source = "insert/steel_login.rs"
+
+# Where each connection is in the handshake.
+[[field]]
+file = "steel-login/src/tcp_client.rs"
+target = "JavaTcpClient"
+name = "weld_handshake"
+type = "crate::weld::Handshake"
+
+# Instead of finishing configuration: send weld:hello and a ping.
+[[inject]]
+file = "steel-login/src/handlers/config.rs"
+target = "JavaTcpClient::handle_select_known_packs"
+at = "before"
+call = "send_bare_packet_now"
+count = 1
+async = true
+hook = "steel_login::weld::send_hello"
+
+# The reply, the pong, our other channels, and a finish that comes before the handshake is done.
+[[inject]]
+file = "steel-login/src/tcp_client.rs"
+target = "JavaTcpClient::handle_config"
+at = "head"
+async = true
+hook = "steel_login::weld::on_config"

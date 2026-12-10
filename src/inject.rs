@@ -117,6 +117,14 @@ pub fn edits(text: &str, ast: &syn::File, h: &Hook) -> Result<Vec<Edit>> {
     if f.sig.constness.is_some() {
         bail!("`{}` is a `const fn`, which can't call a mod's hook", h.inj.target);
     }
+    if h.inj.is_async {
+        if !matches!(h.inj.at, At::Head | At::Before) {
+            bail!("`async = true` is for `head` and `before` hooks (`{}` gets its result awaited already, or has none)", h.inj.at.name());
+        }
+        if f.sig.asyncness.is_none() {
+            bail!("`async = true` needs an async target, and `{}` isn't async", h.inj.target);
+        }
+    }
     let lines = LineIndex::new(text);
     let by_value_self = f.sig.receiver().is_some_and(|r| r.reference.is_none());
     let has_self = f.sig.receiver().is_some();
@@ -177,7 +185,7 @@ fn edge_edits(lines: &LineIndex, f: &FnRef, h: &Hook, by_value_self: bool) -> Re
             }
         }
     }
-    let call = format!("{}({})", h.path, args.join(", "));
+    let call = format!("{}({}){}", h.path, args.join(", "), if h.inj.is_async { ".await" } else { "" });
     if at == At::Head {
         let text = format!(" if let Some(__weld_ret) = {call} {{ return __weld_ret; }}");
         edits.push(Edit::open(body_start(lines, f), text, h.rank, &h.owner));
@@ -471,7 +479,8 @@ fn landmark_edits(text: &str, lines: &LineIndex, f: &FnRef, h: &Hook, has_self: 
                 if s.in_closure {
                     bail!("this {what} is inside a closure or async block, so `before` can't return from `{}`; use `wrap`", inj.target);
                 }
-                let open = format!("{{ if let Some(__weld_ret) = {hook}({self_only}) {{ return __weld_ret; }} ");
+                let awaited = if inj.is_async { ".await" } else { "" };
+                let open = format!("{{ if let Some(__weld_ret) = {hook}({self_only}){awaited} {{ return __weld_ret; }} ");
                 around(s.start, end, &open, " }");
             }
             (At::After, _) => {
@@ -549,6 +558,20 @@ impl Tick for Food { fn tick(&mut self, amount: f32) -> i32 { 0 } }
         let out = weave(&base("head", "")).unwrap();
         assert!(out.contains("mut amount: f32"));
         assert!(out.contains("#![allow(unused)] if let Some(__weld_ret) = m::hook(self, &mut amount)"));
+    }
+
+    #[test]
+    fn async_head_and_before_are_awaited() {
+        let load = |at: &str, extra: &str| weave(&base(at, &format!("async = true\n{extra}")).replace("Food::tick", "Food::load"));
+        let out = load("head", "").unwrap();
+        assert!(out.contains("if let Some(__weld_ret) = m::hook(self, &mut id).await { return __weld_ret; }"), "{out}");
+        let out = load("before", "call = \"fetch\"").unwrap();
+        assert!(out.contains("{ if let Some(__weld_ret) = m::hook(self).await { return __weld_ret; } fetch(id).await }?"), "{out}");
+        // Only on async targets, and only for the kinds whose hook result the function waits for.
+        let err = weave(&base("head", "async = true")).unwrap_err().to_string();
+        assert!(err.contains("needs an async target"), "{err}");
+        let err = load("tail", "").unwrap_err().to_string();
+        assert!(err.contains("is for `head` and `before`"), "{err}");
     }
 
     #[test]

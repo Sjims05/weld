@@ -131,6 +131,9 @@ pub struct Injection {
     pub ordinal: Option<usize>,
     /// How many matches there must be (else the weave fails, so server changes are noticed).
     pub count: Option<usize>,
+    /// For `head` and `before` in an async function: the hook is async too, and is awaited.
+    #[serde(default, rename = "async")]
+    pub is_async: bool,
 }
 
 #[derive(Deserialize, Clone, Copy, PartialEq, Eq, Debug)]
@@ -197,8 +200,9 @@ impl Injection {
     }
 }
 
-/// A module of the mod's own, added to another crate of the server (one below the core crate, which
-/// can't reach the mods), so hooks there can call it with a full path.
+/// A module of the mod's own, added to another crate of the server, so hooks there can call it with a
+/// full path: one below the core crate (which can't reach the mods), or one above it that the core's
+/// mods can't reach (such as `steel-login`'s connection code).
 #[derive(Deserialize, Clone)]
 #[serde(deny_unknown_fields)]
 pub struct Insert {

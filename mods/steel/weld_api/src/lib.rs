@@ -40,6 +40,8 @@ use steel_registry::{Registry, RegistryEntry, RegistryExt, TaggedRegistryExt};
 use steel_utils::Identifier;
 use text_components::TextComponent;
 
+pub mod bundle;
+pub mod companion;
 pub mod content;
 pub mod load;
 pub mod migrate;

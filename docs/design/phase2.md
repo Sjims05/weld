@@ -66,8 +66,10 @@ hook = "steel_utils::weld::block_state_out"   # full path: used as written
 - **Code inside macro calls can't be hooked:** the landmark finder skips macro bodies (`Finder::visit_macro`), so sites
   inside `format!`, `add_tags!` and the like are invisible; such a site needs a hook on the surrounding call.
 - Two mods inserting the same module name in one crate is an error naming both.
-- Inserted modules get no access to the mods' settings (`weld::config`): they are plain code, and only the
-  built-in `weld_api` mod uses them in Phase 2. That keeps the feature small.
+- Inserted modules have no `weld::config` of their own: they are plain code, and only the built-in `weld_api` mod
+  uses them in Phase 2. That keeps the feature small. (2026-12-10, step 5: a module inserted into a crate *above*
+  the core, `steel-login`, can call the mods' public functions, `steel_core::mods::<id>::…`, and reads settings
+  through those.)
 
 **Bugs we could cause.** An insert that compiles in the lower crate but uses a dependency that crate lacks: Weld
 does not add dependencies to lower crates in Phase 2, so the build error is honest and names the file. Test: a weave
@@ -658,6 +660,261 @@ each chunk and block update that contains modded blocks; the companion applies i
 
 The spike measures both; with launcher installs (option B) as the norm, the simpler one wins.
 
+### Weld Client v1 and "require the companion" (build step 5)
+
+Written 2026-12-10, after the spike. Checked against SteelMC upstream `b28464f2a` (paths under `steel-work/`) and
+Fabric API 0.169.0+26.3 (bytecode: networking v1 6.4.4, resource loader v1 3.1.3; no sources are published).
+
+**What exists today**
+
+- *Configuration, server side* (runs once per join, on the connection's incoming-packet task):
+  - `handle_login_acknowledged` (`steel-login/src/handlers/login.rs:249`) moves to configuration;
+    `start_configuration` (`handlers/config.rs:56`) sends the brand and known packs.
+  - `handle_select_known_packs` (`config.rs:77-96`) sends the registries and tags, then **`CFinishConfiguration` at
+    once** (`config.rs:95`): nothing sits in between today.
+  - `JavaTcpClient::handle_config` (`steel-login/src/tcp_client.rs:785-818`) dispatches serverbound packets. Custom
+    payloads are only logged (`config.rs:27`); **any other packet, a pong included, kicks the client** (`_` arm,
+    `InvalidProtocol`).
+  - Packets are read one at a time: a handler that waits inline for a reply deadlocks. Each step is a state change
+    plus a handler for the reply (as known packs → finish already works).
+  - No configuration ping/pong structs, no resource-pack push, no HTTP server. `kick(TextComponent)`
+    (`tcp_client.rs:851`) disconnects with a message.
+  - A deadline of 600 ticks (30 s, `tcp_client.rs:64`) starts again when configuration begins (`login.rs:254`).
+    `await_login_operation` (`tcp_client.rs:96-126`) only lets an operation outlive it when the deadline is cleared
+    (`None`); **storing a later deadline doesn't extend it**.
+  - `JavaTcpClient` and `ConnectionAction` (`pub(crate)`, `tcp_client.rs:161`) live in `steel-login`, which depends
+    on `steel-core`, not the other way round: **code that touches the connection can't live in `weld_api`**.
+  - **`CCustomPayload` writes the payload with a length prefix** (`steel-protocol/src/packets/common/c_custom_payload.rs`,
+    `Prefixed(VarInt)`). Vanilla's payload is the rest of the packet; the brand works only because a brand *is* a
+    length-prefixed string. Our channels must not go through it.
+- *Client, Fabric*:
+  - Configuration receivers (`ClientConfigurationNetworking.registerGlobalReceiver`) run **on the Netty thread, at
+    once**; vanilla answers a configuration ping on the **main thread**, later. So a reply sent from our receiver
+    always leaves before the pong for a ping sent after our payload.
+  - A vanilla client silently drops a payload on a channel it doesn't know (`DiscardedPayload`).
+  - Limits: 1 MiB per clientbound payload, 32,767 bytes per serverbound one.
+  - **No public API to add a resource pack from a file**: `ResourceLoader.registerBuiltinPack` only reads from inside a
+    mod's own jar. A small mixin is needed (Fabric itself adds its pack source in a `PackRepository.<init>` mixin).
+- *Hooks* (`src/inject.rs`): **a `head` or `before` hook is never awaited** (`inject.rs:181`, `:474`), so it can't
+  send packets or kick from an async function. **`wrap` gets no `self`** (`inject.rs:481`; Weld's README wrongly says
+  every hook gets `self`), so it can't reach the connection either.
+
+**The pieces**
+
+1. **The content bundle**: one zip per server, the single thing a client installs:
+   - `weld/content.json` (today's content list: entries in registration order, vanilla's counts, the Minecraft
+     version, a `bundle_format` number), `pack.mcmeta`, and `assets/…` (the mods' models, textures and names).
+   - So the bundle *is* a resource pack too: the launcher (option B), the download (option C) and, one day, plain
+     clients all use the same file.
+   - Built by the server at startup from what was registered, plus the mods' assets. Mods keep their assets in an
+     `assets/` folder next to `mod.toml`; the weave embeds them (`include_bytes!` in a generated list).
+   - **Missing assets are filled in**: a block or item without a blockstate, model or name gets one pointing at its
+     look-alike's (what the spike wrote by hand), so a mod with no textures still shows. (Built: the server fills in
+     names only; **models are filled in by Weld Client (5d)**, since only the client has vanilla's models to point
+     at.) Each mod's assets must be under `assets/<its id>/`, so two mods can't ship the same file.
+   - **Deterministic**: sorted entries, fixed timestamps, no extra fields, and entries **stored, not compressed**
+     (PNGs are compressed already and the connection compresses the rest; a compressor update would otherwise change
+     the bytes and make everyone download again). Its **SHA-256 is its identity**: same hash, same content in the same
+     order.
+   - `weld steel world content <file>` writes the bundle (instead of the JSON).
+2. **The handshake** (configuration phase, before the finish):
+
+   ```
+   server: … registries, tags,
+           weld:hello {protocol: 1, bundle_format, bundle sha256, bundle size, minecraft version}
+           ping(id)                                    (instead of finish)
+   Weld Client (inside its receiver, at once): weld:hello_reply {protocol, client version, status}
+       status = Ready     its active bundle has that hash and registered cleanly at startup
+              | Cached    it has the bundle but another one is active
+              | Need      it doesn't have it
+              | Mismatch {reason}  it can't use this server's content: protocol or bundle format too old
+                                   ("update Weld Client"), another Minecraft version, or other content mods
+                                   shifted the ids (named in the reason)
+   plain client: drops weld:hello, answers the ping
+
+   server, on the reply (exactly one per connection; a second one, or any weld:* payload out of turn, is a kick):
+                           Ready     → finish configuration (play, real ids)
+                           Need      → clear the login deadline, send weld:bundle chunks (512 KiB each) then
+                                       weld:bundle_end, under a time limit of its own sized from the bundle; then
+                                       start a fresh login deadline, so a client that doesn't leave is dropped
+                           Cached    → nothing; the client switches and leaves (the deadline still runs)
+                           Mismatch  → kick, with the reason and a link
+   server, on the pong:    an id we didn't send → kick
+                           reply seen → ignore it (after a download it was waiting in the buffer: expected)
+                           no reply   → plain client → kick with the install message
+   ```
+
+   - No timeouts or guesses: a pong without a reply means a client without Weld Client. This rests on the reply
+     being **sent inside the receiver**, synchronously: both packets are then handled in order on one thread, so it
+     would still hold if Fabric moved configuration receivers to the main thread. The status is worked out at
+     startup, so the receiver only reads it.
+   - A plain client has already been sent the registries and tags when it's caught; it never reaches play, so they
+     go unused. (Sending hello before the registries would save those bytes, but is harder to hook: an idea for
+     later.)
+   - **Need and Cached end with the client leaving on its own**: it checks the hash, stores the bundle, makes it
+     active, and disconnects with "Installed this server's content: restart Minecraft to join". One restart, the
+     first time only (option C).
+3. **Server side in Weld**: the connection code is an `[[insert]]` module in **`steel-login`** (`steel_login::weld`,
+   one file, hooked by full path from `weld_api`'s manifest). It calls into `steel_core::mods::weld_api` (public)
+   for the settings and the bundle. An inserted module is a child of the crate root, so it can name `pub(crate)`
+   items there (`ConnectionAction`, `login_deadline`); its hooks are `pub(crate)` too. Section 0's "inserts go below
+   the core crate and get no settings" no longer holds for this one; that text and `config::Insert`'s comment are
+   updated.
+   - Hook signatures: `before`: `async fn send_hello(c: &JavaTcpClient) -> Option<()>`; `head`:
+     `async fn on_config(c: &JavaTcpClient, packet: &mut RawPacket) -> Option<Result<ConnectionAction, PacketError>>`
+     (the original body still reads the packet after it). The futures must be `Send`, so holding the state's
+     `parking_lot` guard across an `.await` doesn't even compile.
+   - `[[field]]` on `JavaTcpClient`: the handshake state, typed `crate::weld::Handshake` (`pub`, `Default`, `Send`,
+     `Sync`).
+   - **async `before`** on the `send_bare_packet_now` call in `handle_select_known_packs` (`count = 1`): send hello
+     and ping, then return `Some(())` so the finish isn't sent.
+   - **async `head`** on `handle_config`: handle our channels and the pong; **refuse an early finish
+     acknowledgement**. `PrePlayState` accepts a finish any time after known packs (it moves on before the registries
+     are even sent, `config.rs:78`), so a modified client could otherwise skip the handshake.
+   - A small `RawPayload { id, bytes }` packet (`ClientPacket` and `WriteTo` are public traits) writes our payloads
+     without `CCustomPayload`'s prefix and goes through `send_bare_packet_now`, which compresses. The same struct
+     writes the configuration ping (`C_PING`, answered by `S_PONG`).
+   - A download writes inline on the incoming task, so that connection reads nothing until it's done. That's fine:
+     nothing else is expected from it. The encoded chunks are built once and cached (as `registry_cache` is), not
+     compressed again per download. Offline-mode servers: anyone can ask for the bundle over new connections; a
+     per-address limit is a later option, noted here.
+   - "Require the companion" is on by default; the message and link come from `weld_api`'s settings.
+4. **Weld: async `head` and `before` hooks**. `async = true` on an injection makes Weld await the hook. Allowed only
+   on an async target; the weave refuses it elsewhere. Weld's README is corrected at the same time: `wrap`, `arg`,
+   `read`, `write` and `constant` hooks don't get `self`. A small change to `inject.rs`, with its own tests.
+5. **Weld Client**:
+   - Bundles in `config/weld-client/bundles/<sha256>.zip`; the most recently used are kept (a size limit, oldest out
+     first, never the pending or active one), so a server can't fill the disk.
+   - **Two-phase activation**: a new bundle is written to `pending`. At the next startup it's registered; only after
+     the game has started cleanly does it become `active`. If anything fails, Weld Client starts with no bundle, logs
+     why, and the next join offers the download again. A bad bundle can never stop Minecraft from starting.
+   - **"Started cleanly" is a marker file, on every start** (a try/catch can't see a crash or a hang):
+     `starting <hash>` is written before registering and removed at the tail of `Minecraft.onGameLoadFinished` (a
+     mixin), where vanilla sets its own `Options.startedCleanly`: it runs once, only after the first resource reload
+     succeeded (review round 3: "the title screen is up" was wrong; quick play never shows it, and a failed reload's
+     recovery does). If the marker is still there at the next start, that bundle (pending or active) is set aside
+     and the game starts without it. Every start, because a bundle that worked can break after a Minecraft, Fabric
+     or Weld Client update.
+   - **No re-download loop**: set-aside hashes are remembered. A server offering one of them gets `Mismatch` ("this
+     server's content failed to start on your game; see the log") instead of `Need`. A bundle is set aside only
+     after two failed starts, so closing the window while loading doesn't cost a download.
+   - A broken texture, model or blockstate doesn't fail the start: Minecraft logs it and draws the missing texture.
+     The bundle stays active; only a crash or a failed reload trips the marker.
+   - **All or nothing**: every check runs before anything is registered (names, caps, `copy_of` and `looks_like`
+     vanilla, a constructor for each class). If registration still fails partway, nothing can be removed, so the
+     status stays `Mismatch` ("restart Minecraft") until the next start.
+   - At startup (`onInitialize`: Fabric freezes the registries right after mod init) it registers from the bundle,
+     as in the spike, but every check first: a block class from an allowlist instead of the spike's reflection and
+     its silent fallback to a plain `Block`, and another mod's content registered first is a `Mismatch` naming it.
+   - **Mounting**: an `@ModifyArg` on the `PackRepository` built in `Minecraft.<init>` (the client repository) adds
+     a pack source. The `Pack` is built directly (fixed id `weld_client/content`, `PackSource.BUILT_IN`, required,
+     fixed, top), so the client doesn't depend on the bundle's `pack.mcmeta`. The bundle is never unpacked:
+     Minecraft reads the zip (`FilePackResources`). A pack that breaks the first reload: Minecraft's recovery keeps
+     required packs and ends on the title screen without `onGameLoadFinished`, so the marker sets the bundle aside
+     (no loop; checked in the bytecode).
+   - **Filling in models**: a second, generated in-memory pack, fixed directly below the bundle, with a definition
+     for every modded entry; the bundle's own files override it (per state for blockstates, per key for names, whole
+     file for item definitions). Blockstates: the look-alike's own file when its properties match, otherwise one
+     variant for every state, the look-alike's default state's model. Item definitions: the look-alike's. Names: from
+     the content list, filling any key a mod's own file lacks.
+   - After startup it checks **each entry's own id**: raw id = vanilla's count + its index, and its block states a
+     contiguous range from vanilla's state count. A content mod that registers after Weld Client doesn't break that
+     and is fine; one that registers before it does, and the status becomes `Mismatch`, naming the cause. A bundle
+     that started cleanly becomes `active` even with a `Mismatch` (the cause is another mod, not the bundle).
+   - The handshake receivers send the reply at once. Payloads are read as raw bytes and parsed in the receiver, so
+     a newer server's extra fields give "update Weld Client", not a protocol error. A receiver that throws
+     disconnects with a clear message. A download is checked as it arrives and again before it's
+     stored: no chunk before hello or beyond the size declared there, each at the offset received so far, a
+     declared size within the client's limit; then (read with `java.util.zip.ZipFile`, the parser the game uses) the
+     hash, entries only under `weld/` and `assets/` plus `pack.mcmeta`, no `..`, and the content list itself (the same checks as at
+     startup: its own namespaces only, a cap on entries, `copy_of` and `looks_like` naming vanilla entries). Hashing
+     and writing run on a worker thread (a temporary file, then an atomic rename), then the client disconnects. A
+     server is not trusted to write files. The hash is checked again at every start.
+   - A join while a downloaded bundle is still pending answers `Cached` and disconnects: "restart Minecraft".
+   - `fabric.mod.json` declares the Fabric API modules it uses (networking, registry sync) and its mixins.
+   - If no bundle is active, or the active one doesn't match, it still joins as far as the handshake, which then
+     offers the download.
+   - **Limits, said plainly**: one bundle is active at a time, so moving between two Weld servers with different
+     content costs a restart each time (the `Cached` path, no download). The launcher (option B) is the real answer:
+     it picks the bundle before starting the game.
+6. **The ruby mod** (`example_gems` becomes it):
+   - Its own textures: original 16×16 pixel art, drawn for Weld, none of Mojang's.
+   - Ruby ore drops a ruby (silk touch: the ore), through `get_drops` (`steel-core/src/behavior/block/mod.rs:393`).
+   - A Flint test, and an in-game test with Weld Client.
+
+**Options considered**
+
+| Question | Options | Chosen, and why |
+|---|---|---|
+| Tell a Weld Client from a plain client | wait with a timeout; the client's brand or channel list; **hello then ping** | hello then ping: exact, no timer, uses only what vanilla and Fabric already do |
+| How assets reach the client | server resource pack over HTTP; files beside the mod; **inside the bundle** | the bundle: no web server, one file to install, checked by one hash |
+| Mount the assets | copy into `resourcepacks/` and switch on in the options; **pack source mixin** | the mixin: the player can't switch it off or reorder it by accident; copying is the fallback if the mixin breaks |
+| Hook the dispatcher | patch `PrePlayState`; sync `head` plus a queued send; **async `head`** | async head: kicking and sending are async in SteelMC, and queued sends could overtake direct ones |
+| Send hello instead of the finish | `wrap` (no `self`: can't); give `wrap` `self`; **async `before`** | async `before`: it already gets `self`, and the same Weld change as async `head` |
+| Detect Weld Client | **hello then ping**; Fabric's `minecraft:register` channel exchange | hello then ping: the channel exchange needs the server to register channels first and its timing is Fabric's own |
+
+**Execution context of every failure action**
+
+- Kicks (plain client, mismatch, early finish, a second reply, a pong we didn't ask for, an oversized or malformed
+  payload) run in the connection's incoming-packet task, inside the async hooks. No world, player or join
+  reservation exists yet (`try_reserve_player_join` only runs in `finish_configuration`), and no lock is held across
+  an `.await` (the state's mutex guard is dropped first). A panic in a hook ends only that connection's task.
+- A client that disconnects itself (after a download) just ends that task on the read error: nothing to clean up.
+- A download past its time limit is cancelled mid-write, which drops the connection's encoder: the connection just
+  closes, without a message.
+- Client-side failures while downloading (bad chunk, hash, entry or list, disk error): the download is dropped,
+  nothing is stored, and the client disconnects with the reason. Failures at startup: start with no bundle (above).
+
+**Performance budget**
+
+- Per join: two small payloads and a ping; on a first visit also the bundle (tens of KiB for the ruby mod), sent at
+  network speed under its own time limit. The weave warns when a bundle passes 8 MiB; the launcher (option B) is the
+  answer for large packs.
+- At server start: building and hashing the bundle, a few milliseconds per MiB.
+- Nothing per tick or per packet in play.
+
+**Bugs we could cause, and the tests**
+
+| Bug | Consequence | Test (sub-step) |
+|---|---|---|
+| A plain client isn't caught | it plays with unknown ids: wrong blocks, possible crashes | fake client that answers only the ping is kicked with the message (5c) |
+| Early finish acknowledgement accepted | a modified client skips the handshake | fake client sends finish first: kicked (5c) |
+| Weld Client's reply arrives after the pong | every Weld Client is kicked as plain | in-game join (5d); the ordering is from Fabric's bytecode, so this is the test that proves it |
+| Our payload goes through `CCustomPayload`'s prefix | the client misreads every field | encoded hello compared byte for byte with the vanilla layout (5c) |
+| Bundle not deterministic | a re-download on every join, or after a Weld update | build twice, same hash; entries stored uncompressed; a fixed bundle's hash pinned in a test (5b) |
+| Bundle order differs from registration order | wrong ids for every modded block | ids test from the bundle's list (extends `ids_follow_vanilla_in_registration_order`) (5b) |
+| Missing asset not filled in | missing-texture blocks | names: a test that every modded entry has one in the bundle (5b); models: Weld Client fills in from the look-alike (5d) |
+| Two mods ship the same asset path | one silently wins | a mod may only ship `assets/<its id>/`; the weave refuses anything else (5b) |
+| A chunk over 1 MiB, a reply over 32,767 bytes | disconnect mid-download | sizes asserted (5c) |
+| A large bundle on a slow connection hits the login deadline | "took too long to log in" mid-download | fake client reading slowly: the deadline is cleared and the download's own limit applies (5c) |
+| No deadline after a download | a client that never leaves holds its connection forever | fake client that stays after `weld:bundle_end`: dropped when the fresh deadline passes (5c) |
+| A pong for a ping we didn't send | a plain client mistaken for something else | kicked (5c) |
+| A client asks for the bundle again and again | megabytes of upload per request | second reply, and `weld:*` out of turn: kicked (5c) |
+| An async hook holds a lock across an `.await` | other tasks on that lock stall | review, and clippy's `await_holding_lock` on the inserted module (5c) |
+| Corrupt or partial download stored | a broken client start | hash checked before storing; a bad hash discards it (5d) |
+| Path traversal in a server's bundle | a server writes files on the player's PC | unit test with `../` and absolute entries: refused (5d) |
+| A server's list names any class to build | a hostile server picks what code runs at the client's startup | `copy_of` and `looks_like` must name vanilla blocks and items (checked against the vanilla registry before anything is registered); unit test with a modded and an unknown name (5d) |
+| Wrong game version joins with a bundle | wrong ids | `Mismatch` reply and kick; the client checks vanilla's counts at startup (5d) |
+| Another content mod on the client | every id after it shifts | each entry's id checked after startup; `Mismatch` names the cause (5d, also tried in game) |
+| A bad or hostile bundle | Minecraft won't start until files are deleted by hand | the start marker: a bundle whose start didn't finish is set aside (5d: a bundle that throws during registration, and killing the game mid-start) |
+| A set-aside bundle offered again | download, failed start, download… on every join | remembered hashes answer `Mismatch` (5d) |
+| A broken texture in a bundle | thought to fail the start | it doesn't: missing texture, bundle stays active (5d test says so) |
+| A model missing for a property mismatch | missing-texture block | the fill pack's one-variant rule; ruby ore (no properties) copying redstone ore (`lit`) is the case (5d/5e) |
+| Half-registered bundle | some blocks exist, ids wrong | checks before registering; status `Mismatch` after a partial failure (5d) |
+| An old Weld Client meets a newer bundle format | it downloads a bundle it can't read | `bundle_format` in hello; `Mismatch` "update Weld Client" before any download (5d) |
+| Bundles pile up | the disk fills | size limit, oldest out first (5d) |
+| Switching servers loops | download, restart, other server, download… | `Cached` path: switch and restart, no download (5d) |
+| An async hook on a sync target | the weave produces code that doesn't compile | the weave refuses it (5a) |
+
+**Open questions**
+
+1. ~~The pack-source mixin's target~~ answered in review round 3: `@ModifyArg` on the `PackRepository` built in
+   `Minecraft.<init>`; the bundle's format is 97.1, as 26.3 expects.
+2. ~~How to write a raw packet~~ answered in review: a `RawPayload` struct implementing the public `ClientPacket`
+   and `WriteTo` traits.
+3. Report `CCustomPayload`'s prefix upstream? It only works for the brand. Sjims's call (it touches SteelMC's repo).
+4. Fortune on ruby ore: plain one ruby for now, or read the tool's enchantments? Proposed: one ruby, Fortune later.
+
 ## 4. Look-alike data
 
 - Each modded block names `looks_like` (a vanilla block); each property combination maps to a state of the
@@ -725,6 +982,8 @@ A ruby ore block and a ruby item, built only on `weld_api`.
 - In-game check (vanilla client): `/setblock ~ ~ ~ ruby:ruby_ore` shows emerald ore; mining it gives an item named
   "Ruby" that looks like an emerald; moving it around the inventory doesn't flicker; relogging keeps it; nearby
   vanilla blocks are unchanged.
+- (2026-12-10) With Weld Client the default, the in-game check runs **with Weld Client** (step 5e): the ruby's own
+  textures show, mining the ore gives a ruby, relogging keeps it. The vanilla-client check moves to step 9.
 
 ## Build order
 
@@ -750,9 +1009,17 @@ on. Steps 1–3 don't change; they're server-side and needed either way.
 4. ✅ **The companion spike** (section 3): a Fabric client that registers blocks and items from a server's content
    list at startup (option B, installed before launch; option C, download then restart), and a quick test of
    option A to know its real cost. Decides how the launcher installs a server's content.
-5. **The companion mod v1 and "require the companion"**: the `weld:hello` handshake checks the client has exactly
-   the server's content (same list, same order) before play; plain clients get the install message; the server
-   sends real ids. The ruby mod (section 7) with its Flint test and an in-game test **with the companion**.
+5. **Weld Client v1 and "require the companion"** (section 3, "Weld Client v1"):
+   - ✅ **5a:** async `head` and `before` hooks in Weld (`async = true`); README fix for which hooks get `self`.
+   - ✅ **5b:** the content bundle (`weld_api/src/bundle.rs`): mods' `assets/<id>/` embedded by the weave, names
+     filled in, a stored zip written by hand (no compressor, no new crate), SHA-256; `world content` writes it.
+   - ✅ **5c:** the handshake on the server (`weld_api/insert/steel_login.rs`, messages and settings in
+     `src/companion.rs`). Tested by `tests/companion/fake_client.py` against the running woven server: a plain
+     client, ready, a download checked against its hash, an early finish, a wrong pong, a second reply, a mismatch,
+     an old client, a malformed reply, and a client that stays after the download (dropped at the fresh deadline).
+     Not tested: the download's own time limit with a slow reader.
+   - **5d:** Weld Client v1: bundles, startup registration, the pack mixin, the handshake and download.
+   - **5e:** the ruby mod: textures, drops, a Flint test and an in-game test **with Weld Client**.
 6. **WebAssembly mods** (later.md, decided 2026-12-10: the normal way to write a mod): first a spike, one WASM mod
    that registers a block and reacts to it being used, measuring the call cost; then Weld's own behaviour API
    (replacing the SteelMC types `block_behavior` and `configure` hand out today) and the WASM mode itself.

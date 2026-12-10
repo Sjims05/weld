@@ -62,7 +62,8 @@ The mod's code is compiled into the server's core crate, so it can use anything 
 ### Injections (`[[inject]]`)
 
 `target` is `function`, `Type::method` (the type's own method, or its only trait method of that name), or
-`<Type as Trait>::method`. Hooks get `self` first when the target is a method.
+`<Type as Trait>::method`. When the target is a method, `head`, `tail`, `replace`, `before` and `after` hooks get
+`self` first; `wrap`, `arg`, `read`, `write` and `constant` hooks get only what the table says.
 
 | `at` | Extra keys | The hook gets | And returns |
 |---|---|---|---|
@@ -82,6 +83,10 @@ aren't known before compiling). Landmarks (calls, fields, literals) change every
 picks one (0 = first). `count = n` makes the weave fail when the server's code no longer has exactly `n`
 matches, so changes upstream are noticed instead of silently missed. Calls inside macros (`format!`, `vec!`)
 can't be matched, and `const fn`s can't call hooks.
+
+`async = true` on a `head` or `before` injection into an async function makes the hook an `async fn`, awaited
+there (to send packets or wait on I/O before deciding). The weave refuses it on other kinds and on functions that
+aren't async.
 
 ### Changing types
 

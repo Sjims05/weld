@@ -45,7 +45,8 @@ const USAGE: &str = "usage: weld <server> [patch [--full] | cargo <args> | test 
                back up the chunk's region file, then delete the chunk so it's generated again
                (stop the server first)
   world content <file>
-               write the modded blocks and items, in registration order, for Weld Client";
+               write the content bundle Weld Client installs (the modded blocks and items in
+               registration order, and the mods' assets)";
 
 fn main() -> Result<()> {
     let args: Vec<String> = std::env::args().skip(1).collect();
