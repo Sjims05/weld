@@ -11,6 +11,11 @@
 //!
 //! A harness (`check/<server>/harness.toml`) adds the same files to every pass, such as a bench and
 //! what it needs.
+//!
+//! Benches: each pass only builds its bench programs. Once every pass is built, they run in turns,
+//! upstream first and last (upstream, no mods, with mods, upstream, no mods, with mods, upstream), and
+//! each modded run is compared with the two upstream runs around it. A drift over the run (the machine
+//! warming up, another job on it) then cancels out instead of looking like Weld's doing.
 
 use anyhow::{Context, Result, bail};
 use serde::Deserialize;
@@ -23,8 +28,11 @@ use walkdir::WalkDir;
 use crate::config::{Mod, Server};
 use crate::{sync, weave};
 
-/// Slower than upstream by more than this (the lower end of criterion's interval) fails the check.
+/// Slower than upstream by more than this in every round fails the check.
 const SLOWER_LIMIT_PERCENT: f64 = 2.0;
+
+/// How many times each modded bench program runs (upstream runs one more time, around them).
+const BENCH_ROUNDS: usize = 2;
 
 #[derive(Deserialize, Default)]
 #[serde(deny_unknown_fields)]
@@ -58,7 +66,7 @@ struct Pass {
     name: &'static str,
     /// Test key -> passed.
     tests: BTreeMap<String, bool>,
-    /// Bench name -> change in percent against upstream (low, middle, high), from the passes after it.
+    /// Bench name -> change in percent against upstream (lowest round, mean, highest round).
     benches: BTreeMap<String, [f64; 3]>,
     flint: Option<bool>,
 }
@@ -91,6 +99,7 @@ pub fn run(name: &str, server: &Server, root: &Path, upstream: &Path, check_work
     let key = baseline_key(root, upstream, &dir, &harness, &harness_text)?;
     let saved = if opts.full { None } else { load_baseline(check_work, &key) };
     let mut passes = Vec::new();
+    let mut programs: Vec<(&'static str, Vec<PathBuf>)> = Vec::new();
     let mut plan: Vec<(&'static str, Option<&[Mod]>, bool)> = Vec::new();
     match saved {
         Some(pass) => {
@@ -116,12 +125,22 @@ pub fn run(name: &str, server: &Server, root: &Path, upstream: &Path, check_work
         };
         add_harness(&harness, &dir, upstream, &mut files)?;
         sync::sync_tree(upstream, check_work, &files, false)?;
-        let result = run_pass(pass, server, check_work, &logs, &harness, world.as_deref(), tests)?;
+        let (result, built) = run_pass(pass, server, check_work, &logs, &harness, tests)?;
+        programs.push((pass, built));
         if tests {
             if pass == "upstream" {
                 save_baseline(check_work, &key, &result)?;
             }
             passes.push(result);
+        }
+    }
+
+    if !harness.bench.is_empty() {
+        let timed = time_benches(&harness, check_work, &logs, world.as_deref(), &programs)?;
+        for pass in &mut passes {
+            if let Some(b) = timed.get(pass.name) {
+                pass.benches.clone_from(b);
+            }
         }
     }
 
@@ -224,17 +243,17 @@ fn add_harness(h: &Harness, dir: &Path, upstream: &Path, files: &mut BTreeMap<Pa
     Ok(())
 }
 
-/// Runs one pass: the tests and Flint (unless `run_tests` is false), then the benches. Upstream's
-/// benches save criterion's baseline; the others compare against it.
+/// Runs one pass: the tests and Flint (unless `run_tests` is false), and builds its bench programs
+/// (they run later, in turns with the other passes'; see `time_benches`). Returns the programs, copied
+/// aside so the next pass's build can't replace them.
 fn run_pass(
     name: &'static str,
     server: &Server,
     work: &Path,
     logs: &Path,
     h: &Harness,
-    world: Option<&Path>,
     run_tests: bool,
-) -> Result<Pass> {
+) -> Result<(Pass, Vec<PathBuf>)> {
     let slug = name.replace(' ', "-");
     let mut tests = BTreeMap::new();
     if run_tests {
@@ -256,24 +275,122 @@ fn run_pass(
         _ => None,
     };
 
-    let mut benches = BTreeMap::new();
+    let mut programs = Vec::new();
     for (i, b) in h.bench.iter().enumerate() {
-        let log = logs.join(format!("{slug}-bench-{i}.log"));
-        let baseline = if name == "upstream" { "--save-baseline" } else { "--baseline" };
-        println!("weld check:   cargo {} (log: {})", b.cargo.join(" "), log.display());
-        let mut cmd = cargo(work);
-        cmd.args(&b.cargo).args(["--", baseline, "weld-upstream"]);
+        let log = logs.join(format!("{slug}-bench-{i}-build.log"));
+        println!("weld check:   cargo {} --no-run (log: {})", b.cargo.join(" "), log.display());
+        let out = cargo(work).args(&b.cargo).args(["--no-run", "--message-format=json-render-diagnostics"]).output()?;
+        fs::write(&log, [&out.stdout[..], &out.stderr[..]].concat())?;
+        let built = bench_executable(&String::from_utf8_lossy(&out.stdout));
+        let Some(built) = built.filter(|_| out.status.success()) else {
+            bail!("building the bench failed; see {}", log.display());
+        };
+        let dir = logs.join("bench-programs");
+        fs::create_dir_all(&dir)?;
+        let mut to = dir.join(format!("{slug}-{i}"));
+        if let Some(ext) = built.extension() {
+            to.set_extension(ext);
+        }
+        fs::copy(&built, &to).with_context(|| format!("copying {}", built.display()))?;
+        programs.push(to);
+    }
+    Ok((Pass { name, tests, benches: BTreeMap::new(), flint }, programs))
+}
+
+/// The bench program cargo built, from its `--message-format=json` output.
+fn bench_executable(json_lines: &str) -> Option<PathBuf> {
+    json_lines
+        .lines()
+        .filter_map(|l| serde_json::from_str::<serde_json::Value>(l).ok())
+        .filter(|v| v["reason"] == "compiler-artifact" && v["target"]["kind"].as_array().is_some_and(|k| k.iter().any(|k| k == "bench")))
+        .find_map(|v| v["executable"].as_str().map(PathBuf::from))
+}
+
+/// Runs every pass's bench programs in turns (see the module docs) and returns, for each pass but
+/// upstream, each bench's change against the upstream runs around it.
+fn time_benches(
+    h: &Harness,
+    work: &Path,
+    logs: &Path,
+    world: Option<&Path>,
+    programs: &[(&'static str, Vec<PathBuf>)],
+) -> Result<BTreeMap<&'static str, BTreeMap<String, [f64; 3]>>> {
+    let home = logs.join("criterion");
+    let _ = fs::remove_dir_all(&home);
+    let Some((_, upstream)) = programs.iter().find(|(name, _)| *name == "upstream") else {
+        bail!("no upstream bench programs to compare with");
+    };
+    let modded: Vec<_> = programs.iter().filter(|(name, _)| *name != "upstream").collect();
+    let run = |program: &Path, label: &str, i: usize| -> Result<()> {
+        let log = logs.join(format!("{label}-bench-{i}.log"));
+        println!("weld check:   bench {label} ({})", program.display());
+        let mut cmd = Command::new(program);
+        cmd.current_dir(work).args(["--bench", "--save-baseline", label]).env("CRITERION_HOME", &home);
         if let Some(world) = world {
             cmd.env("WELD_CHECK_WORLD", world);
         }
         if !run_logged(&mut cmd, &log)? {
             bail!("bench failed; see {}", log.display());
         }
-        if name != "upstream" {
-            benches.extend(parse_bench_changes(&fs::read_to_string(&log)?));
+        Ok(())
+    };
+    for i in 0..h.bench.len() {
+        run(&upstream[i], "upstream-0", i)?;
+        for round in 0..BENCH_ROUNDS {
+            for (name, p) in &modded {
+                run(&p[i], &format!("{}-{round}", name.replace(' ', "-")), i)?;
+            }
+            run(&upstream[i], &format!("upstream-{}", round + 1), i)?;
         }
     }
-    Ok(Pass { name, tests, benches, flint })
+    let times = read_estimates(&home)?;
+    let mut out = BTreeMap::new();
+    for (name, _) in &modded {
+        let slug = name.replace(' ', "-");
+        out.insert(*name, compare_rounds(&times, &slug));
+    }
+    Ok(out)
+}
+
+/// Criterion's median time (ns) for every bench and baseline under `home`: (bench, baseline) -> time.
+fn read_estimates(home: &Path) -> Result<BTreeMap<(String, String), f64>> {
+    let mut out = BTreeMap::new();
+    for entry in WalkDir::new(home).into_iter().flatten().filter(|e| e.file_name() == "benchmark.json") {
+        let dir = entry.path().parent().context("a benchmark.json has a folder")?;
+        let baseline = dir.file_name().map(|f| f.to_string_lossy().to_string()).unwrap_or_default();
+        let info: serde_json::Value = serde_json::from_str(&fs::read_to_string(entry.path())?)?;
+        let estimates: serde_json::Value = serde_json::from_str(&fs::read_to_string(dir.join("estimates.json"))?)?;
+        if let (Some(id), Some(median)) = (info["full_id"].as_str(), estimates["median"]["point_estimate"].as_f64()) {
+            out.insert((id.to_string(), baseline), median);
+        }
+    }
+    Ok(out)
+}
+
+/// One pass's change per bench: each round against the mean of the upstream runs just before and
+/// after it; the lowest round, the mean, and the highest round, in percent.
+fn compare_rounds(times: &BTreeMap<(String, String), f64>, slug: &str) -> BTreeMap<String, [f64; 3]> {
+    let benches: BTreeSet<&String> = times.keys().map(|(b, _)| b).collect();
+    let mut out = BTreeMap::new();
+    for bench in benches {
+        let t = |label: String| times.get(&(bench.clone(), label)).copied();
+        let changes: Vec<f64> = (0..BENCH_ROUNDS)
+            .filter_map(|r| {
+                let here = t(format!("{slug}-{r}"))?;
+                let around = (t(format!("upstream-{r}"))? + t(format!("upstream-{}", r + 1))?) / 2.0;
+                Some((here / around - 1.0) * 100.0)
+            })
+            .collect();
+        if changes.is_empty() {
+            continue;
+        }
+        let low = changes.iter().copied().fold(f64::INFINITY, f64::min);
+        let high = changes.iter().copied().fold(f64::NEG_INFINITY, f64::max);
+        #[expect(clippy::cast_precision_loss, reason = "a handful of rounds")]
+        let mean = changes.iter().sum::<f64>() / changes.len() as f64;
+        out.insert(bench.clone(), [low, mean, high]);
+    }
+    out
 }
 
 fn cargo(dir: &Path) -> Command {
@@ -320,40 +437,6 @@ fn parse_tests(log: &str) -> BTreeMap<String, bool> {
     out
 }
 
-/// Criterion's comparison lines: bench name -> change in percent (low, middle, high). Criterion
-/// prints `change: [..]` on one line, or `change:` with an indented `time: [..]` under it.
-fn parse_bench_changes(log: &str) -> BTreeMap<String, [f64; 3]> {
-    let mut out = BTreeMap::new();
-    let mut name: Option<String> = None;
-    let mut in_change = false;
-    for line in log.lines() {
-        let trimmed = line.trim();
-        if !line.starts_with(char::is_whitespace) && !trimmed.is_empty() {
-            name = Some(trimmed.split_once("time:").map_or(trimmed, |(n, _)| n).trim().to_string());
-            in_change = false;
-            continue;
-        }
-        let values = if let Some(rest) = trimmed.strip_prefix("change:") {
-            in_change = true;
-            rest
-        } else if in_change && let Some(rest) = trimmed.strip_prefix("time:") {
-            rest
-        } else {
-            continue;
-        };
-        let Some(inside) = values.split_once('[').and_then(|(_, r)| r.split_once(']')).map(|(i, _)| i) else {
-            continue;
-        };
-        // Criterion writes negative numbers with a Unicode minus sign.
-        let inside = inside.replace('\u{2212}', "-");
-        let v: Vec<f64> = inside.split_whitespace().filter_map(|v| v.trim_end_matches('%').parse().ok()).collect();
-        if let (Some(n), [a, b, c]) = (&name, v.as_slice()) {
-            out.insert(n.clone(), [*a, *b, *c]);
-            in_change = false;
-        }
-    }
-    out
-}
 
 struct Report {
     text: String,
@@ -472,24 +555,30 @@ test steel-utils\\src\\lib.rs - foo (line 3) ... ok
     }
 
     #[test]
-    fn criterion_changes() {
-        let log = "weld/chunk_encode/compressed
-                        time:   [1.2001 s 1.2100 s 1.2200 s]
-                        thrpt:  [819.67 elem/s 826.45 elem/s 833.26 elem/s]
-                 change:
-                        time:   [-1.0000% +0.5000% +2.1000%] (p = 0.40 > 0.05)
-weld/chunk_encode/uncompressed time:   [100.0 ms 101.0 ms 102.0 ms]
-                        change: [+3.1000% +4.0000% +5.0000%] (p = 0.00 < 0.05)
-weld/chunk_encode/minus
-                        time:   [39.1 ms 39.3 ms 39.5 ms]
-                 change:
-                        time:   [−1.8295% −0.9565% −0.0492%] (p = 0.05 > 0.05)
-";
-        let c = parse_bench_changes(log);
-        assert_eq!(c.get("weld/chunk_encode/compressed"), Some(&[-1.0, 0.5, 2.1]));
-        assert_eq!(c.get("weld/chunk_encode/uncompressed"), Some(&[3.1, 4.0, 5.0]));
-        assert_eq!(c.get("weld/chunk_encode/minus"), Some(&[-1.8295, -0.9565, -0.0492]));
-        assert_eq!(c.len(), 3, "{c:?}");
+    fn bench_rounds_compare_with_the_upstream_runs_around_them() {
+        let mut times = BTreeMap::new();
+        let mut put = |label: &str, ns: f64| {
+            times.insert(("weld/x".to_string(), label.to_string()), ns);
+        };
+        // upstream drifts from 100 to 120 over the run; the modded program is always 1 % slower than
+        // the upstream runs around it, so the drift must not show
+        put("upstream-0", 100.0);
+        put("with-mods-0", 1.01 * 105.0);
+        put("upstream-1", 110.0);
+        put("with-mods-1", 1.01 * 115.0);
+        put("upstream-2", 120.0);
+        let c = compare_rounds(&times, "with-mods");
+        let [low, mid, high] = c["weld/x"];
+        assert!((low - 1.0).abs() < 1e-9 && (mid - 1.0).abs() < 1e-9 && (high - 1.0).abs() < 1e-9, "{low} {mid} {high}");
+        assert!(compare_rounds(&times, "no-mods").is_empty(), "a pass that didn't run has no results");
+    }
+
+    #[test]
+    fn the_bench_program_is_found_in_cargos_output() {
+        let out = r#"{"reason":"compiler-artifact","target":{"kind":["lib"]},"executable":null}
+{"reason":"compiler-artifact","target":{"kind":["bench"]},"executable":"/t/release/deps/weld_chunk_encode-abc"}
+{"reason":"build-finished","success":true}"#;
+        assert_eq!(bench_executable(out), Some(PathBuf::from("/t/release/deps/weld_chunk_encode-abc")));
     }
 
     #[test]

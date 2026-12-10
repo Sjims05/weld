@@ -101,6 +101,11 @@ pass 3, woven, with mods   the same tests; failures allowed only for tests a mod
   cache), and reused until either changes. **Its benches run again every time:** timings only compare on the same
   machine, and each GitHub run gets another one (the second run, comparing against the first run's machine, showed
   everything 15–25 % "faster").
+- **Benches run in turns** (from 2026-12-10): each pass only builds its bench program; then they run upstream, no
+  mods, with mods, upstream, no mods, with mods, upstream, and each modded run is compared with the two upstream
+  runs around it. Measuring upstream once at the start showed the uncompressed bench 8–10 % "faster" for a change
+  that doesn't touch it: the machine drifts over a run. A pass fails only when it's more than 2 % slower in every
+  round. No rebuilds: the programs are copied aside after each build.
 - **Not covered yet:** tick time. SteelMC's `entity_tick` bench can be added to the harness when a step needs it.
 - **First full run (2026-12-10), 35 min** with a warm build folder (pass 1: 16 min, of which the bench 10; pass 2:
   12; pass 3: 7). Results: all 4,128 upstream tests pass with no mods, and Flint passes; with the mods, the only
