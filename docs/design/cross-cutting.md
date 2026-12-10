@@ -315,7 +315,7 @@ yes, mods ship them as data files in the `.weld` package; if not, through `weld_
 ## 9. Trust
 
 - Native mods are full native code: no sandbox. Trust comes from source review (mods ship as source), signing of
-  `.weld` packages and ready-made builds, and the app showing who published what.
+  `.weld` packages, and the app showing who published what.
 - **Building runs code too** (from the review): a mod's `build.rs`, proc-macros and crate dependencies run during
   the build, on the host's machine and on the build service. So:
   - the build service builds in a throwaway container with no network after dependencies are fetched, and no
@@ -330,8 +330,15 @@ yes, mods ship them as data files in the `.weld` package; if not, through `weld_
 ## 10. Builds and distribution
 
 - **Build time** today: 11–14 min release builds on Sjims's PC. Mitigations: incremental builds of the work copy
-  (already), `sccache` across packs, a build service with ready-made builds for common mod sets, and the WASM mode
-  (no rebuild for API-only mods).
+  (already), `sccache` across packs, and the WASM mode (no rebuild for API-only mods). A build service may build a
+  server **for its owner only**, from mods that owner fetched; it never hands one build to other people.
+- **Licence rules** (decided 2026-12-10, see the repo README): never share a built server with other people's mods
+  inside (that gives the program away, so every mod in it would have to be open and compatible); share the mod list
+  instead, and each owner builds their own. Mods are downloaded from where their authors published them, never
+  re-uploaded by Weld or by packs (many licences forbid it). On SteelMC (AGPL), a public server may only run mods
+  whose licence lets it offer their source; closed mods are for private servers there, and fine on Pumpkin (GPL)
+  as long as the built server isn't given away. Features to keep in line: auto-install, packs, hosting, the build
+  service.
 - **AGPL:** SteelMC is AGPL; a modded server build must offer its source. Weld can write the exact source (work copy
   plus mods) as a zip next to every build, and `/weld source` links to it.
 

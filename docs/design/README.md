@@ -34,7 +34,7 @@ compatibility layer, and make the whole thing easy: pick mods in an app, join a 
 | **Mod creator** | visual editors that write normal `weld_api` mods | modders' PCs | separate app, or an optional download inside the app |
 | **Companion mod** | client mod that lets the client know modded blocks, items and screens | players' clients | Java (Fabric) |
 | **Data** | mapping table (Java → Rust), community fixes, look-alike tables | read by the engine | data files |
-| **Back end** | accounts, ratings, fixes, mod hosting for `.weld` files, build service | servers we run | later decided |
+| **Back end** | accounts, ratings, fixes, hosting for `.weld` files their authors publish there, a build service for a server's owner only | servers we run | later decided |
 | **Website** | sales pitch and docs | the web | static site |
 
 **Mods, as users see them:** one native format, `.weld` (a zip with manifest, source, assets, tests). The manifest
