@@ -38,7 +38,7 @@ compatibility layer, and make the whole thing easy: pick mods in an app, join a 
 | **Website** | sales pitch and docs | the web | static site |
 
 **Mods, as users see them:** one native format, `.weld` (a zip with manifest, source, assets, tests). The manifest
-declares the build mode and Weld checks it: a mod that only uses `weld_api` can later be compiled to WASM and loaded
+declares the build mode and Weld checks it: a mod that only uses `weld_api` is compiled to WASM (the normal kind, from 2026-12-10) and loaded
 without a rebuild; a mod that uses deep features (injections, fields, widen) is woven into the server. Fabric mods stay untouched `.jar`
 files run through the Java layer. The app shows one "mod" concept with labels (Native / Java, needs rebuild).
 

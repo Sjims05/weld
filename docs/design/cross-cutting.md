@@ -335,10 +335,12 @@ yes, mods ship them as data files in the `.weld` package; if not, through `weld_
 
 - **Build time** today: 11–14 min release builds on Sjims's PC. Mitigations: incremental builds of the work copy
   (already), `sccache` across packs, and the WASM mode (no rebuild for API-only mods). A build service may build a
-  server **for its owner only**, from mods that owner fetched; it never hands one build to other people.
-- **Licence rules** (decided 2026-12-10, see the repo README): never share a built server with other people's mods
-  inside (that gives the program away, so every mod in it would have to be open and compatible); share the mod list
-  instead, and each owner builds their own. Mods are downloaded from where their authors published them, never
+  server for its owner, and share a build only when the licence rules below allow it. Most mods won't need a build
+  at all: WebAssembly is the normal mod kind (later.md), and a plain Weld server ships ready-made.
+- **Licence rules** (decided 2026-12-10, refined the same day; see the repo README): a built server with other
+  people's mods inside may be shared only when every mod in it is open, compatible and allows redistribution, with
+  the complete source offered next to it (Weld can tell from each mod's `license`); otherwise share the mod list,
+  and each owner builds their own. Mods are downloaded from where their authors published them, never
   re-uploaded by Weld or by packs (many licences forbid it). On SteelMC (AGPL), a public server may only run mods
   whose licence lets it offer their source; closed mods are for private servers there, and fine on Pumpkin (GPL)
   as long as the built server isn't given away. Features to keep in line: auto-install, packs, hosting, the build

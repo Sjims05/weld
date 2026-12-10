@@ -129,16 +129,17 @@ field of the same name; Weld stops with an error naming both mods.
 
 ## Licence
 
-Weld's own code is under MIT or Apache-2.0, at your option. Mods are welded into the server's code, so the server's
+Weld's own code is under MIT or Apache-2.0, at your option. Mods run as part of the server, so the server's
 licence decides what's allowed. A mod states its own licence in `mod.toml` (`license`, an SPDX expression).
 
 - **Pumpkin (GPL-3.0):** a server you build yourself may run any mods, open or closed, publicly too, since you don't
   give the server program to anyone.
 - **SteelMC (AGPL-3.0):** a public server must offer its players its source, mods included, so it may only run mods
   whose licence allows that (e.g. MIT, Apache-2.0, LGPL-3.0, MPL-2.0, GPL-3.0-or-later). Closed mods are for private servers only.
-- **Never share a built server with other people's mods inside** (a ready-to-run download): that gives the program
-  away, so every mod in it must be open and compatible, on both servers. Share the list of mods instead; each owner
-  builds their own server.
+- **A built server with other people's mods inside** (a ready-to-run download) gives those mods away too. Share
+  one only when every mod in it is open, compatible and allows redistribution, and offer the complete source next
+  to it. Otherwise share the list of mods; each owner builds their own server. (Planned WebAssembly mods aren't
+  built in: a plain Weld server can be shared, and its mods are downloaded from their authors.)
 - **Mods are downloaded from where their authors published them**, never re-uploaded by Weld or by packs: many mod
   licences forbid re-uploading.
 

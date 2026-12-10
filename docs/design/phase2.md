@@ -715,12 +715,15 @@ on. Steps 1–3 don't change; they're server-side and needed either way.
 5. **The companion mod v1 and "require the companion"**: the `weld:hello` handshake checks the client has exactly
    the server's content (same list, same order) before play; plain clients get the install message; the server
    sends real ids. The ruby mod (section 7) with its Flint test and an in-game test **with the companion**.
-6. Events (step 2), with "before" and "after" kinds.
-7. **Client-side mod code**, a design round of its own: how a mod's client part (screens, HUDs, models, client
+6. **WebAssembly mods** (later.md, decided 2026-12-10: the normal way to write a mod): first a spike, one WASM mod
+   that registers a block and reacts to it being used, measuring the call cost; then Weld's own behaviour API
+   (replacing the SteelMC types `block_behavior` and `configure` hand out today) and the WASM mode itself.
+7. Events (step 2), with "before" and "after" kinds.
+8. **Client-side mod code**, a design round of its own: how a mod's client part (screens, HUDs, models, client
    physics) is written. First data-driven (the server describes blocks, models and screens; the companion draws
    them), then the goal: **Rust compiled to WebAssembly, run inside the companion** (one language for both sides,
    sandboxed on the client).
-8. Optional, for servers that allow plain clients: translation stage 1 (section 2) with the canary mod and the
+9. Optional, for servers that allow plain clients: translation stage 1 (section 2) with the canary mod and the
    debug decoder, Polymer-style block textures, and vanilla GUI and HUD tricks.
 
 Also planned, outside the numbered steps: dimensions and biomes through `Registrar` (they're synced to clients at

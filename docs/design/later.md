@@ -5,11 +5,24 @@ What's listed here is what is known now, and above all the risks.
 
 ---
 
-## WASM build mode (no rebuild for API-only mods)
+## WASM mode: the normal way to write a mod (decided 2026-12-10)
 
 - **Idea:** a mod that only uses `weld_api` compiles to a WASM component and is loaded by the server at startup, so
-  changing such mods needs no server rebuild. Same source, same API. The manifest declares the mode (`api` or
-  `woven`) and Weld checks it, so a mod never loses its sandbox by accident.
+  installing or changing such mods needs no server rebuild. Same source, same API. The manifest declares the mode
+  (`api` or `woven`) and Weld checks it, so a mod never loses its sandbox by accident.
+- **Why it's the default** (moved up from "later"):
+  - **No build:** a pack of API mods installs like Fabric jars; only woven mods need a build, and packs usually have
+    few of them.
+  - **No redistribution:** a plain Weld server (SteelMC plus Weld's runtime, no third-party mods inside) can be
+    shipped ready-made; mods are downloaded from their authors and loaded at start.
+  - **One language on both sides:** the companion runs mods' client parts as WebAssembly too.
+- **What each kind is for:** WASM mods for blocks, items, dimensions, behaviours, events, commands, GUIs and HUDs;
+  woven mods for changes to the engine itself (physics, movement rules, anything `weld_api` can't reach).
+- **What it needs:** a rich `weld_api`, and a behaviour API of Weld's own. Today `Registrar::block_behavior` and
+  `configure` hand mods SteelMC's own types (native only); they get Weld-defined equivalents before more mods are
+  written against them.
+- **The licence question that stays:** whether closed WASM mods may run on a public SteelMC server under the AGPL is
+  unsettled (cross-cutting §10).
 - **Design sketch:** wasmtime with the component model; `weld_api` defined once as a WIT interface and implemented
   twice (native calls, and WASM host functions). Handles and values only (already a rule for `weld_api`).
 - **Risks:** call overhead per event (spike: target under 1 µs per call with handles); registration from WASM must
@@ -165,6 +178,8 @@ of Java mods.
 | 2026-12-10 | The companion is the default: modded servers require it, plain clients get an install message; translation for plain clients becomes optional | players join modded servers with a modded client anyway; with content installed before launch the server sends real ids |
 | 2026-12-10 | The client loader is Fabric, hidden by the launcher; no loader of our own | a loader means remapping, runtime patching and an update for every Minecraft release; Fabric already does it |
 | 2026-12-10 | Mods' client parts: data-driven first, then Rust compiled to WebAssembly inside the companion (the goal) | one language for both sides, sandboxed on the client |
+| 2026-12-10 | WebAssembly is the normal way to write a mod; weaving is for mods that change the engine | no build per pack for most mods, a ready-made server with no third-party mods inside, one language for both sides |
+| 2026-12-10 | Shared builds with other people's mods are allowed when every mod inside is open, compatible and allows redistribution, with the complete source offered | GPL and AGPL allow sharing a build with its source; the limit is each mod's own licence |
 | 2026-12-10 | Licences: accept SteelMC's AGPL (public SteelMC servers run open, compatible mods only); never share a built server with others' mods inside; never re-upload mods; no ready-made builds for other people | the licences of the servers and of mods; no exception asked of SteelMC for now |
 | 2026-12 | Panics: keep abort, name the mod; catch_unwind around event handlers later | no SteelMC behaviour change now |
 | 2026-12 | Repositories: one Rust workspace; companion, data, back end, website, creator separate | one person, interfaces still moving |
