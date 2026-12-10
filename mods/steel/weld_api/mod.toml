@@ -78,3 +78,48 @@ file = "steel-core/src/chunk_saver/storage/chunk.rs"
 target = "ChunkStorage::resolve_block_state"
 at = "head"
 hook = "resolve_block_state"
+
+# The load path (design, cross-cutting §3, point 4): a chunk naming something this server doesn't have
+# stays on disk, unloaded, instead of being deleted and generated again or loaded with parts left out.
+# `check_names` notes unknown names before the decode; `close_scope` turns them into a marked error
+# after it (listed first: the earlier injection is the outer one).
+[[inject]]
+file = "steel-core/src/chunk_saver/region_manager.rs"
+target = "RegionManager::decode_chunk"
+at = "after"
+call = "ChunkStorage::try_persistent_to_chunk"
+count = 1
+hook = "close_scope"
+
+[[inject]]
+file = "steel-core/src/chunk_saver/region_manager.rs"
+target = "RegionManager::decode_chunk"
+at = "arg"
+call = "ChunkStorage::try_persistent_to_chunk"
+arg = 0
+count = 1
+hook = "check_names"
+
+# On the async side, a marked decode error becomes an outer `Err` before the delete path is reached;
+# SteelMC's chunk holder then leaves the saved chunk alone.
+[[inject]]
+file = "steel-core/src/chunk_saver/region_manager.rs"
+target = "RegionManager::load_chunk"
+at = "after"
+call = "map_err"
+count = 1
+hook = "keep_on_disk"
+
+# SteelMC skips an item stack whose item it doesn't know, without an error; while a chunk is decoded,
+# these note it so the chunk stays on disk.
+[[inject]]
+file = "steel-registry/src/item_stack.rs"
+target = "ItemStack::from_nbt_tag"
+at = "head"
+hook = "steel_registry::weld::note_item_tag"
+
+[[inject]]
+file = "steel-registry/src/item_stack.rs"
+target = "ItemStack::from_borrowed_compound"
+at = "head"
+hook = "steel_registry::weld::note_item_compound"

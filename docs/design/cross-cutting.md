@@ -125,8 +125,8 @@ part, so getting onto the safe path needs a hook where `load_chunk` handles the 
    built 2026-12-10 instead of `[[migrate]]` entries) (block, new property, default value);
    Weld injects them into `resolve_block_state` so old states load with the default. The start check accepts an
    added property only when a migration covers it.
-4. **The load path (E).** The mechanism is proven by a spike (2026-12-10, mod `mods/steel/save_safety_spike`); the
-   way unknown names are detected changes in step 3b (round 4).
+4. **The load path (E).** The mechanism was proven by a spike (2026-12-10, mod `save_safety_spike`); built in step
+   3b as `weld_api::load` (2026-12-10), with the detection described under "Step 3b's design".
    - **Proven by the spike:** an `after` on the `map_err` call in `RegionManager::load_chunk`
      (`region_manager.rs:504`) turns a marked decode error into an outer `Err` before the delete path is reached
      (the hook is generic over the result's types, so it never names the module-private `CorruptChunkData`). A
@@ -162,7 +162,10 @@ part, so getting onto the safe path needs a hook where `load_chunk` handles the 
    - **The way out:** a chunk left unloaded needs a fix an operator can make. `weld steel world discard-chunk
      <world> <x> <z>` (backup first) deletes it so it's generated again, and `world check` lists every chunk that
      wouldn't load. Built in 3c, not later.
-5. **Silent drops become recorded errors:** unknown items (`ItemStack::from_nbt_tag`, `from_borrowed_compound`,
+5. **Silent drops become recorded errors** (built in 3b: block entities, entities and ticks are caught by the name
+   check before the decode, so only items need hooks; a damaged *vanilla* state, a property list that doesn't
+   match, stays SteelMC's call; a scheduled tick for a renamed block is still dropped by SteelMC, which loses one
+   pending update, never the block): unknown items (`ItemStack::from_nbt_tag`, `from_borrowed_compound`,
    `item_stack.rs:1028, 1053`), block entities (`entities.rs:247`), entities (`entities.rs:393`) and scheduled ticks
    (`ticks.rs:51`) return `None` without any error. `head` hooks on each record the unknown name in the decode scope
    (only while a scope is open, since these functions are also used elsewhere), so the whole chunk takes path E. The

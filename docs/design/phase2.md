@@ -44,7 +44,7 @@ hook = "steel_utils::weld::block_state_out"   # full path: used as written
     throwaway weave of SteelMC's `steel-utils` (a no-op mod, not kept in the repo); G3 and both of them get their
     lasting real check when `[[insert]]` is built, with the first inserted module.
   - **`[[insert]]` built (2026-12-10):** the `weld_api` mod inserts `steel_utils::weld` (with the decode scope), and
-    `save_safety_spike` in steel-core uses it: the cross-crate path works in the real server, with its tests passing.
+    `save_safety_spike` in steel-core used it (replaced by `weld_api::load` in step 3b): the cross-crate path works in the real server, with its tests passing.
     G1 and G2's lasting real check comes with the first translation hooks (step 5), which use them for real.
   - **Found by the spike, fixed:** a `before` and an `after` from the same mod on the same call didn't nest (both had
     the mod's rank, so their closings came out in the wrong order and the code didn't compile). Each injection now
@@ -219,6 +219,16 @@ pub fn __weld_init_behaviors(blocks: &mut BlockBehaviorRegistry) -> &mut BlockBe
   Tested: unit tests (rename plus default together; the start check with and without migrations), a chunk saved as
   `example_gems:old_ruby_lamp` without properties loads as `ruby_lamp` with `lit=false` (an uncovered name still
   fails), and a real server start with a pre-rename content list passes and keeps the old name.
+- **Status (2026-12-10), step 3b built:** the load path (cross-cutting §3, points 4 and 5), in `weld_api::load`,
+  replacing the spike (`save_safety_spike`, removed). Before each chunk decode an `arg` hook checks every name the
+  chunk holds against the registry (blocks with their properties, after migrations; biomes; block-entity, entity
+  and passenger types; scheduled ticks) and opens the decode scope with what's unknown; `head` hooks on
+  `ItemStack::from_nbt_tag` and `from_borrowed_compound` (in `steel_registry::weld`) add unknown items met during
+  the decode. Anything noted makes the chunk stay on disk, unloaded. Nothing depends on SteelMC's error wording any
+  more. Tested: one region-file test per kind (block, biome, block-entity type, an item in a chest, an entity
+  riding a known one, block and fluid ticks), each checking the load fails, the chunk is still there and the region
+  file is byte-for-byte unchanged; known content of every kind still loads; a migrated block counts as known; a
+  damaged vanilla state is still deleted and generated again (SteelMC's call); SteelMC's 57 chunk-saving tests pass.
 - **The state-id limit:** state ids are `u16` (`next_state_id: u16`, `BlockStateId(pub u16)`). Vanilla uses about
   30,000, leaving about 35,000 for all mods together. A block's states multiply (6 boolean properties = 64 states),
   so a big content pack can reach this. Worse, release builds have no overflow checks, so `next_state_id +=
@@ -704,9 +714,8 @@ on. Steps 1–3 don't change; they're server-side and needed either way.
 3. Registration and save safety (cross-cutting §3), because modded blocks can be saved from here on:
    - ✅ **3a:** the registration hook and `weld_api::Registrar` for blocks and items; behaviours; the content list;
      the start check; migrations.
-   - **3b:** the load path: the name check before the decode, the scope in `steel_utils::weld`, and the
-     silent-drop hooks for block entities, items (in steel-registry), entities and scheduled ticks; one
-     spike-style region test per kind.
+   - ✅ **3b:** the load path: the name check before the decode (blocks, biomes, block entities, entities, ticks),
+     the item hooks in steel-registry; one region test per kind.
    - **3c:** a running-server test of an unloaded chunk: retries, neighbours still being generated, a player whose
      saved position is in it; plus `weld steel world discard-chunk`, the way out.
 4. **The companion spike** (section 3): a Fabric client that registers blocks and items from a server's content

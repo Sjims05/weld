@@ -22,6 +22,12 @@ pub mod decode_scope {
         SCOPE.with(|s| s.borrow_mut().take()).unwrap_or_default()
     }
 
+    /// Whether a scope is open on this thread (lets hooks skip their lookups otherwise).
+    #[must_use]
+    pub fn is_open() -> bool {
+        SCOPE.with(|s| s.borrow().is_some())
+    }
+
     /// Notes an unknown name, if a scope is open on this thread (the same functions also run outside
     /// chunk loading, where there's nothing to note).
     pub fn note(what: impl FnOnce() -> String) {

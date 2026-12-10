@@ -76,11 +76,23 @@ mod tests {
         // the section is all palette entry 0: save it as the old block, without its new property
         prepared.persistent.block_states[0] =
             PersistentBlockState { name: Identifier::new("example_gems", "old_ruby_lamp"), properties: Vec::new() };
+        assert!(
+            crate::mods::weld_api::load::unknown_names(&prepared.persistent).is_empty(),
+            "the load path counts a migrated block as known"
+        );
         let loaded = ChunkStorage::try_persistent_to_chunk(&prepared.persistent, pos, ChunkStatus::Empty, 0, 16, Weak::new())
             .expect("the old save loads through the migrations");
         let lamp = Identifier::new("example_gems", "ruby_lamp");
         let unlit = REGISTRY.blocks.state_id_from_properties(&lamp, &[("lit", "false")]).unwrap();
         assert_eq!(loaded.chunk.get_block_state(BlockPos::new(1, 2, 3)), unlit);
+
+        // a property the lamp doesn't have is a change the load path catches
+        prepared.persistent.block_states[0] = PersistentBlockState {
+            name: lamp.clone(),
+            properties: vec![("lit", "false"), ("color", "red")],
+        };
+        let unknown = crate::mods::weld_api::load::unknown_names(&prepared.persistent);
+        assert_eq!(unknown.len(), 1, "{unknown:?}");
 
         // a name no migration covers still fails as before
         prepared.persistent.block_states[0] =

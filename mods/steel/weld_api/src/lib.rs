@@ -41,7 +41,11 @@ use steel_utils::Identifier;
 use text_components::TextComponent;
 
 pub mod content;
+pub mod load;
 pub mod migrate;
+
+/// The load path's hooks (see `load`).
+pub use load::{check_names, close_scope, keep_on_disk};
 
 use crate::behavior::items::BlockItem;
 use crate::behavior::{BlockBehavior, BlockBehaviorRegistry, ItemBehavior, ItemBehaviorRegistry};
