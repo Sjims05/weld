@@ -156,12 +156,13 @@ part, so getting onto the safe path needs a hook where `load_chunk` handles the 
      - RAM-only storage (`ram_only.rs:54`) has no scope: its errors already come back as `Err`, but an unknown
        block-entity type is still dropped there. Those worlds aren't saved, so that's accepted.
      - The spike covers blocks and block entities; items, entities and scheduled ticks come in 3b.
-   - **Not proven yet:** what the server does next (the chunk holder's retries, neighbours that depend on it, a
-     player standing in it). That's step 3c, on a running server. If retries cost much (each one reads and decodes
-     the chunk again), the load error is cached per position until restart.
+   - **What the server does next** (measured in step 3c, phase2 status): a burst of retries that then stops (no
+     cache needed), saved neighbours load, unexplored neighbours can't be generated; a player standing in the
+     chunk is untested until there's a real client.
    - **The way out:** a chunk left unloaded needs a fix an operator can make. `weld steel world discard-chunk
      <world> <x> <z>` (backup first) deletes it so it's generated again, and `world check` lists every chunk that
-     wouldn't load. Built in 3c, not later.
+     wouldn't load. Built in 3c (`weld_api::world`); `remove-mod` (rewriting a mod's content out of a save) is
+     still to come.
 5. **Silent drops become recorded errors** (built in 3b: block entities, entities and ticks are caught by the name
    check before the decode, so only items need hooks; a damaged *vanilla* state, a property list that doesn't
    match, stays SteelMC's call; a scheduled tick for a renamed block is still dropped by SteelMC, which loses one

@@ -38,7 +38,12 @@ const USAGE: &str = "usage: weld <server> [patch [--full] | cargo <args> | test 
                Plain upstream's results are saved and reused until upstream changes.
     --weld     also the no-mods pass (after a change to Weld's weaving)
     --full     every pass, upstream again too
-  fetch        check out the server at the commit weld.toml pins (cloning it if needed)";
+  fetch        check out the server at the commit weld.toml pins (cloning it if needed)
+  world check <saves folder>
+               weave, build the server, and list every saved chunk that wouldn't load
+  world discard-chunk <world folder> <x> <z>
+               back up the chunk's region file, then delete the chunk so it's generated again
+               (stop the server first)";
 
 fn main() -> Result<()> {
     let args: Vec<String> = std::env::args().skip(1).collect();
@@ -102,8 +107,25 @@ fn main() -> Result<()> {
         None | Some("patch" | "--full") => Ok(()),
         Some("cargo") => exit_with(cargo(&work).args(&args[2..])),
         Some("test") => test(server, &upstream, &work, &mods),
+        Some("world") => world(server, &root, &work, &args[2..]),
         Some(other) => bail!("unknown command `{other}`\n\n{USAGE}"),
     }
+}
+
+/// Runs a save tool inside the woven server program (`weld_api`'s `--weld-world`), with paths made
+/// absolute, since cargo runs it from the work copy.
+fn world(server: &Server, root: &Path, work: &Path, args: &[String]) -> Result<()> {
+    let Some(run) = &server.run else {
+        bail!("weld.toml gives this server no `run` arguments, so it has no save tools");
+    };
+    let mut tool = args.to_vec();
+    match tool.first().map(String::as_str) {
+        Some("check") if tool.len() == 2 => {}
+        Some("discard-chunk") if tool.len() == 4 => {}
+        _ => bail!("{USAGE}"),
+    }
+    tool[1] = root.join(&tool[1]).to_string_lossy().into_owned();
+    exit_with(cargo(work).args(run).arg("--weld-world").args(&tool))
 }
 
 /// The commit a checkout is at.

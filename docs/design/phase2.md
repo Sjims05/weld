@@ -196,7 +196,7 @@ pub fn __weld_init_behaviors(blocks: &mut BlockBehaviorRegistry) -> &mut BlockBe
   stops cleanly before any world loads. `weld-content.toml` at the save root lists each mod (with its version, from
   a generated `VERSIONS` list), its blocks (properties and values) and items, and their look-alikes; it's a union,
   written only when the check passes. Problems: a removed mod, block, property, value or item, and a property added
-  to an existing block (until migrations, part 5). Until `remove-mod` exists (3c), the message says to re-add what's
+  to an existing block (until migrations, part 5). Until `remove-mod` exists (not built yet; see cross-cutting §3), the message says to re-add what's
   missing or, if the world has none of it left, remove its entry from the list (backup first).
   - Weld's rule for two injections on one call: the earlier one in the manifest is the outer one, so the `after`
     comes before the `arg` in `weld_api`'s manifest.
@@ -229,6 +229,24 @@ pub fn __weld_init_behaviors(blocks: &mut BlockBehaviorRegistry) -> &mut BlockBe
   riding a known one, block and fluid ticks), each checking the load fails, the chunk is still there and the region
   file is byte-for-byte unchanged; known content of every kind still loads; a migrated block counts as known; a
   damaged vanilla state is still deleted and generated again (SteelMC's call); SteelMC's 57 chunk-saving tests pass.
+- **Status (2026-12-10), step 3c built:** what a running world does around a chunk that won't load, measured in a
+  test on a real on-disk world (`weld_api::load`, `a_running_world_around_a_chunk_that_wont_load`):
+  - the chunk stays unloaded and on disk; its request reports the load error;
+  - SteelMC retries it in a **burst** (about 45 loads in the first seconds), then stops, since the chunk holder keeps
+    the error; asking again fails at once. No cache was needed; Weld logs each message as an error once and as
+    debug after that, so the burst isn't 45 error lines from Weld (SteelMC's own line per retry stays);
+  - a neighbour **already saved** loads normally; a neighbour **not yet generated** can't be (generation needs the
+    missing chunk), so in a real world the hole is the chunk plus any unexplored neighbours;
+  - the rest of the world is unaffected;
+  - a joining player doesn't wait on their chunk server-side (the join goes ahead); what the client shows when
+    standing in a chunk that never arrives needs a real client, **not tested** (with the companion step).
+  The way out, as save tools inside the woven server program (`weld_api::world`, run by `weld steel world ...`
+  through a `head` hook on `steel_main` and `--weld-world`, before config or worlds load): `world check <saves>`
+  decodes every saved chunk with the server's own registry and the load path's checks and lists those that won't
+  load and those that are damaged, changing nothing; `world discard-chunk <world> <x> <z>` backs up the region
+  file and deletes that chunk. Tested by unit tests and on a real save (1,089 chunks in three dimensions checked
+  clean; a discarded chunk gone, the server starting normally after). `weld.toml` gained `run` (cargo arguments
+  that run the server program).
 - **The state-id limit:** state ids are `u16` (`next_state_id: u16`, `BlockStateId(pub u16)`). Vanilla uses about
   30,000, leaving about 35,000 for all mods together. A block's states multiply (6 boolean properties = 64 states),
   so a big content pack can reach this. Worse, release builds have no overflow checks, so `next_state_id +=
@@ -716,7 +734,7 @@ on. Steps 1–3 don't change; they're server-side and needed either way.
      the start check; migrations.
    - ✅ **3b:** the load path: the name check before the decode (blocks, biomes, block entities, entities, ticks),
      the item hooks in steel-registry; one region test per kind.
-   - **3c:** a running-server test of an unloaded chunk: retries, neighbours still being generated, a player whose
+   - ✅ **3c:** a running-server test of an unloaded chunk: retries, neighbours still being generated, a player whose
      saved position is in it; plus `weld steel world discard-chunk`, the way out.
 4. **The companion spike** (section 3): a Fabric client that registers blocks and items from a server's content
    list at startup (option B, installed before launch; option C, download then restart), and a quick test of

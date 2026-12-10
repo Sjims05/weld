@@ -123,3 +123,11 @@ file = "steel-registry/src/item_stack.rs"
 target = "ItemStack::from_borrowed_compound"
 at = "head"
 hook = "steel_registry::weld::note_item_compound"
+
+# The save tools (`weld steel world ...`, see src/world.rs): started with `--weld-world`, the program runs
+# the tool and exits before any config or world loads.
+[[inject]]
+file = "steel/src/main.rs"
+target = "steel_main"
+at = "head"
+hook = "run_tool"

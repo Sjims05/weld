@@ -43,9 +43,12 @@ use text_components::TextComponent;
 pub mod content;
 pub mod load;
 pub mod migrate;
+pub mod world;
 
 /// The load path's hooks (see `load`).
 pub use load::{check_names, close_scope, keep_on_disk};
+/// The save tools' hook (see `world`).
+pub use world::run_tool;
 
 use crate::behavior::items::BlockItem;
 use crate::behavior::{BlockBehavior, BlockBehaviorRegistry, ItemBehavior, ItemBehaviorRegistry};

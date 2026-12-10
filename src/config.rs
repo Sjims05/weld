@@ -33,6 +33,10 @@ pub struct Server {
     /// Cargo arguments that run the server's Flint tests (`weld <server> test`), if it has them.
     #[serde(default)]
     pub flint: Option<Vec<String>>,
+    /// Cargo arguments that build and run the server program (`weld <server> world` passes its own
+    /// arguments after them).
+    #[serde(default)]
+    pub run: Option<Vec<String>>,
     /// The copy `weld <server> check` builds and tests in, so the work copy stays free meanwhile.
     /// Default: the work copy's name plus `-check`.
     #[serde(default)]

@@ -23,5 +23,7 @@ entry_file = "steel/src/lib.rs"
 entry_target = "SteelServer::start"
 # Runs the Flint tests in `weld steel test` (SteelMC's own cargo alias).
 flint = ["flint-dev"]
+# Builds and runs the server program; `weld steel world` uses it for the save tools.
+run = ["run", "-q", "-p", "steel", "--"]
 # `weld steel check` builds and tests in its own copy, so development goes on in steel-work meanwhile.
 check_work = "steel-check"

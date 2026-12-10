@@ -17,12 +17,22 @@
 
 use std::fmt::Display;
 use std::io;
+use std::collections::HashSet;
+use std::sync::Mutex;
+use std::sync::atomic::{AtomicUsize, Ordering};
 
 use rustc_hash::FxHashSet;
 use steel_registry::{REGISTRY, RegistryExt as _};
 use steel_utils::weld::decode_scope;
 
 use crate::chunk_saver::{PersistentBlockState, PersistentChunk, PersistentEntity};
+
+/// How many chunk loads the load path has kept on disk since the start (each retry counts).
+pub static KEPT: AtomicUsize = AtomicUsize::new(0);
+
+/// The messages already logged as errors: SteelMC retries a chunk that won't load a few dozen times
+/// in a burst, so each one is logged as an error once and as debug after that.
+static LOGGED: Mutex<Option<HashSet<String>>> = Mutex::new(None);
 
 /// Starts every error message the load path makes, so `keep_on_disk` can recognise it.
 pub const MARKER: &str = "weld: unknown content";
@@ -124,7 +134,16 @@ pub fn keep_on_disk<S, T, E: Display>(_manager: &S, decoded: &mut Result<Result<
     if let Ok(Err(e)) = decoded {
         let text = e.to_string();
         if text.contains(MARKER) {
-            log::error!("Chunk not loaded, left untouched on disk: {text}");
+            KEPT.fetch_add(1, Ordering::Relaxed);
+            let first = LOGGED.lock().unwrap_or_else(std::sync::PoisonError::into_inner).get_or_insert_default().insert(text.clone());
+            if first {
+                log::error!(
+                    "Chunk not loaded, left untouched on disk: {text}. Re-add the missing mod, or see \
+                     `weld steel world check`."
+                );
+            } else {
+                log::debug!("Chunk not loaded again: {text}");
+            }
             *decoded = Err(io::Error::new(io::ErrorKind::InvalidData, text));
         }
     }
@@ -346,5 +365,80 @@ mod tests {
         chest.properties.pop(); // a chest state missing a property: damaged, not modded
         let (loaded, ..) = save_then_load("damaged", prepared).await;
         assert!(!loaded.unwrap(), "SteelMC discards and regenerates it, as before");
+    }
+
+    /// A running world around a chunk that can't load (step 3c): the chunk stays unloaded and on disk,
+    /// SteelMC's retries stop by themselves, a neighbour already saved loads, one that still has to be
+    /// generated can't (it needs the missing chunk), and the rest of the world is unaffected.
+    #[test]
+    fn a_running_world_around_a_chunk_that_wont_load() {
+        use std::time::Duration;
+
+        use crate::chunk::chunk_request::{ChunkRequestHandle, ChunkRequestState, ChunkTicketKind};
+        use crate::test_support::fresh_disk_test_world;
+
+        init_globals();
+        let dir = std::env::temp_dir().join(format!("weld-running-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        let bad = ChunkPos::new(0, 0);
+        let saved = ChunkPos::new(-1, 0);
+        let overworld = |pos| {
+            let sections = Sections::from_owned((0..24).map(|_| ChunkSection::new_empty()).collect());
+            let chunk = Chunk::new(sections, pos, -64, 384, Weak::new());
+            let mut prepared = ChunkStorage::prepare_chunk_save(&chunk, ChunkStatus::Features, &[], true).unwrap();
+            prepared.status = ChunkStatus::Full;
+            prepared
+        };
+        let mut bad_chunk = overworld(bad);
+        bad_chunk.persistent.block_states[0].name = id("gone:block");
+        let saved_chunk = overworld(saved);
+        tokio::runtime::Runtime::new().unwrap().block_on(async {
+            let manager = RegionManager::new(&dir);
+            for prepared in [bad_chunk, saved_chunk] {
+                let pos = prepared.pos;
+                manager.acquire_chunk(pos).await.unwrap();
+                manager.save_chunk_data(prepared, &pool()).await.unwrap();
+                manager.release_chunk(pos).await.unwrap();
+            }
+            manager.close_all().await.unwrap();
+        });
+        let world = fresh_disk_test_world("weld_running", dir.to_string_lossy().into_owned());
+        // Runs the world's chunk scheduling until the request is ready or `rounds` have passed.
+        let run = |at: ChunkPos, rounds: usize| -> ChunkRequestHandle {
+            let request = world.chunk_map.request_chunk(at, ChunkStatus::Full, ChunkTicketKind::Command);
+            for _ in 0..rounds {
+                world.chunk_map.advance_scheduling();
+                if matches!(request.poll(), ChunkRequestState::Ready) {
+                    break;
+                }
+                std::thread::sleep(Duration::from_millis(1));
+            }
+            request
+        };
+        let kept = || super::KEPT.load(std::sync::atomic::Ordering::Relaxed);
+
+        let start = kept();
+        let bad_request = run(bad, 2000);
+        let error = bad_request.load_error().expect("the chunk reports its load error");
+        assert!(error.to_string().contains("gone:block"), "{error}");
+        let burst = kept() - start;
+        let _ = run(ChunkPos::new(20, 20), 1000); // time passes elsewhere
+        assert!(burst > 0 && burst < 200, "a burst of retries, not endless ones: {burst}");
+        assert!(kept() - start - burst < 20, "the retries stopped: {}", kept() - start);
+
+        assert!(matches!(run(saved, 2000).poll(), ChunkRequestState::Ready), "a saved neighbour loads");
+        let unsaved = run(ChunkPos::new(1, 0), 2000);
+        assert!(!matches!(unsaved.poll(), ChunkRequestState::Ready), "an unsaved neighbour can't be generated");
+        assert!(matches!(run(ChunkPos::new(12, 12), 4000).poll(), ChunkRequestState::Ready), "far chunks load");
+
+        drop((bad_request, unsaved));
+        world.chunk_map.stop_generation_refill_loop();
+        world.chunk_map.task_tracker.close();
+        world.chunk_map.chunk_runtime.block_on(world.chunk_map.task_tracker.wait());
+        drop(world);
+        let after = std::fs::read(dir.join(crate::chunk_saver::RegionPos::new(0, 0).filename())).unwrap();
+        let _ = std::fs::remove_dir_all(&dir);
+        assert!(super::super::world::chunk_is_saved(&after, bad), "the bad chunk is still saved");
     }
 }
