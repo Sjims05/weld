@@ -14,7 +14,10 @@ use std::sync::Mutex;
 
 use serde::{Deserialize, Serialize};
 
+use steel_utils::Identifier;
+
 use super::Registered;
+use super::migrate::Migrations;
 
 /// The file's name, at the save root.
 pub const FILE: &str = "weld-content.toml";
@@ -102,9 +105,10 @@ impl ContentList {
         out
     }
 
-    /// What the save has (`self`) that this server (`now`) can't load. Empty means the start may go on.
+    /// What the save has (`self`) that this server (`now`) can't load, after `migrations` (renamed
+    /// blocks, added properties with a default). Empty means the start may go on.
     #[must_use]
-    pub fn problems(&self, now: &Self) -> Vec<String> {
+    pub fn problems(&self, now: &Self, migrations: &Migrations) -> Vec<String> {
         let mut out = Vec::new();
         for (id, saved) in &self.mods {
             let Some(current) = now.mods.get(id) else {
@@ -117,10 +121,15 @@ impl ContentList {
                 continue;
             };
             for (key, block) in &saved.blocks {
-                let Some(now_block) = current.blocks.get(key) else {
+                let now_key = key.parse().map(|k: Identifier| migrations.renamed(&k).to_string()).unwrap_or_else(|_| key.clone());
+                let Some(now_block) = current.blocks.get(&now_key) else {
                     out.push(format!("block `{key}` (mod `{id}`) was removed"));
                     continue;
                 };
+                let defaults: Vec<String> = now_key
+                    .parse::<Identifier>()
+                    .map(|k| migrations.defaults_for(&k).map(|(p, _)| p.to_owned()).collect())
+                    .unwrap_or_default();
                 for (property, values) in &block.properties {
                     let Some(now_values) = now_block.properties.get(property) else {
                         out.push(format!("block `{key}` lost its property `{property}`"));
@@ -130,10 +139,14 @@ impl ContentList {
                         out.push(format!("block `{key}`'s property `{property}` lost its value `{value}`"));
                     }
                 }
-                for property in now_block.properties.keys().filter(|p| !block.properties.contains_key(*p)) {
+                for property in now_block
+                    .properties
+                    .keys()
+                    .filter(|p| !block.properties.contains_key(*p) && !defaults.contains(*p))
+                {
                     out.push(format!(
-                        "block `{key}` gained the property `{property}`: blocks saved without it can't load (a \
-                         migration giving its default will cover this)"
+                        "block `{now_key}` gained the property `{property}`: blocks saved without it can't load \
+                         (its mod can give old saves a default with `migrate_property`)"
                     ));
                 }
             }
@@ -170,7 +183,7 @@ pub fn check(save_root: &Path, registered: &Registered, versions: &[(&str, &str)
     let path = save_root.join(FILE);
     let saved = ContentList::read(&path)?;
     let now = ContentList::current(registered, versions);
-    let problems = saved.problems(&now);
+    let problems = saved.problems(&now, &registered.migrations);
     if !problems.is_empty() {
         let mut message = String::from("Weld: this world can't be loaded with these mods:\n");
         for p in &problems {
@@ -199,7 +212,7 @@ pub(super) static SAVE_ROOT: Mutex<Option<PathBuf>> = Mutex::new(None);
 
 #[cfg(test)]
 mod tests {
-    use super::{BlockContent, ContentList, ItemContent, ModContent};
+    use super::{BlockContent, ContentList, ItemContent, Migrations, ModContent};
 
     fn gems(properties: &[(&str, &[&str])]) -> ContentList {
         let mut m = ModContent { version: "0.1.0".into(), ..ModContent::default() };
@@ -219,7 +232,7 @@ mod tests {
     #[test]
     fn the_same_content_has_no_problems_and_round_trips() {
         let list = gems(&[("lit", &["true", "false"])]);
-        assert!(list.problems(&list).is_empty());
+        assert!(list.problems(&list, &Migrations::default()).is_empty());
         let dir = std::env::temp_dir().join(format!("weld-content-{}", std::process::id()));
         std::fs::create_dir_all(&dir).unwrap();
         let path = dir.join(super::FILE);
@@ -232,23 +245,43 @@ mod tests {
     #[test]
     fn removals_and_added_properties_are_problems() {
         let saved = gems(&[("lit", &["true", "false"])]);
-        assert_eq!(saved.problems(&ContentList::default()).len(), 1, "a removed mod is one problem");
-        assert!(saved.problems(&ContentList::default())[0].contains("mod `gems` 0.1.0 was removed"));
+        assert_eq!(saved.problems(&ContentList::default(), &Migrations::default()).len(), 1, "a removed mod is one problem");
+        assert!(saved.problems(&ContentList::default(), &Migrations::default())[0].contains("mod `gems` 0.1.0 was removed"));
 
         let mut no_item = saved.clone();
         no_item.mods.get_mut("gems").unwrap().items.clear();
-        assert_eq!(saved.problems(&no_item), ["item `gems:ruby` (mod `gems`) was removed"]);
+        assert_eq!(saved.problems(&no_item, &Migrations::default()), ["item `gems:ruby` (mod `gems`) was removed"]);
 
         let fewer_values = gems(&[("lit", &["true"])]);
-        assert_eq!(saved.problems(&fewer_values), ["block `gems:ruby_ore`'s property `lit` lost its value `false`"]);
+        assert_eq!(saved.problems(&fewer_values, &Migrations::default()), ["block `gems:ruby_ore`'s property `lit` lost its value `false`"]);
 
         let no_property = gems(&[]);
-        assert_eq!(saved.problems(&no_property), ["block `gems:ruby_ore` lost its property `lit`"]);
+        assert_eq!(saved.problems(&no_property, &Migrations::default()), ["block `gems:ruby_ore` lost its property `lit`"]);
 
         let added = gems(&[("lit", &["true", "false"]), ("facing", &["north"])]);
-        let problems = saved.problems(&added);
+        let problems = saved.problems(&added, &Migrations::default());
         assert_eq!(problems.len(), 1);
         assert!(problems[0].contains("gained the property `facing`"));
+    }
+
+    #[test]
+    fn migrations_cover_a_rename_and_an_added_property() {
+        let saved = gems(&[]);
+        let mut now = gems(&[("lit", &["true", "false"])]);
+        let m = now.mods.get_mut("gems").unwrap();
+        let ore = m.blocks.remove("gems:ruby_ore").unwrap();
+        m.blocks.insert("gems:ruby_lamp".into(), ore);
+        assert_eq!(saved.problems(&now, &Migrations::default()).len(), 1, "without migrations: the block was removed");
+
+        let rename_only = Migrations { renames: vec![("gems:ruby_ore".parse().unwrap(), "gems:ruby_lamp".parse().unwrap())], ..Migrations::default() };
+        let p = saved.problems(&now, &rename_only);
+        assert!(p.len() == 1 && p[0].contains("`gems:ruby_lamp` gained the property `lit`"), "{p:?}");
+
+        let both = Migrations {
+            defaults: vec![("gems:ruby_lamp".parse().unwrap(), "lit".into(), "false".into())],
+            ..rename_only
+        };
+        assert!(saved.problems(&now, &both).is_empty());
     }
 
     #[test]
@@ -257,12 +290,12 @@ mod tests {
         let mut more = saved.clone();
         more.mods.get_mut("gems").unwrap().items.insert("gems:sapphire".into(), ItemContent { looks_like: "minecraft:diamond".into() });
         more.mods.insert("other".into(), ModContent::default());
-        assert!(saved.problems(&more).is_empty(), "added content is fine");
+        assert!(saved.problems(&more, &Migrations::default()).is_empty(), "added content is fine");
 
         // a mod missing for one start isn't forgotten
         let merged = more.union(&ContentList::default());
         assert!(merged.mods.contains_key("gems") && merged.mods.contains_key("other"));
-        assert!(!merged.problems(&ContentList::default()).is_empty());
+        assert!(!merged.problems(&ContentList::default(), &Migrations::default()).is_empty());
     }
 
     #[test]

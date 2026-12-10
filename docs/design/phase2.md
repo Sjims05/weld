@@ -206,6 +206,19 @@ pub fn __weld_init_behaviors(blocks: &mut BlockBehaviorRegistry) -> &mut BlockBe
   Tested: unit tests (round trip, every kind of problem, union, written only on success), and a real debug server:
   the first start writes the list; a second start with an unknown mod in it stops 0.12 s in with the message, and
   the list is unchanged.
+- **Status (2026-12-10), part 5 built:** migrations (cross-cutting §3, point 3), in `weld_api::migrate`. Declared
+  in `register` rather than as `[[migrate]]` in `mod.toml` (changed while building): `reg.migrate_rename(old, block)`
+  and `reg.migrate_property(block, property, default)`, checked against the registry as they're declared (the
+  property exists, the default is one of its values, the old name isn't still a block). A `head` on
+  `ChunkStorage::resolve_block_state` answers for a saved state a migration covers (rename, then missing
+  properties filled with their defaults) before SteelMC's own lookup, and does nothing else when no mod has
+  migrations. No `[[widen]]` was needed: `chunk_saver` re-exports `PersistentChunk`. The start check accepts a
+  renamed block and an added property only when a migration covers them; the content list keeps the old name, so
+  dropping a migration later is caught. Chunks aren't rewritten up front: one is saved in the new form the next
+  time it changes.
+  Tested: unit tests (rename plus default together; the start check with and without migrations), a chunk saved as
+  `example_gems:old_ruby_lamp` without properties loads as `ruby_lamp` with `lit=false` (an uncovered name still
+  fails), and a real server start with a pre-rename content list passes and keeps the old name.
 - **The state-id limit:** state ids are `u16` (`next_state_id: u16`, `BlockStateId(pub u16)`). Vanilla uses about
   30,000, leaving about 35,000 for all mods together. A block's states multiply (6 boolean properties = 64 states),
   so a big content pack can reach this. Worse, release builds have no overflow checks, so `next_state_id +=

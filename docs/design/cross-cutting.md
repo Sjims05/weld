@@ -121,7 +121,8 @@ part, so getting onto the safe path needs a hook where `load_chunk` handles the 
 2. **Start check:** before any world loads, Weld compares the registry with that list and stops the start (cleanly,
    before anything is loaded) on anything **removed** (a mod, block, property, value, item, block-entity type) or
    **added to an existing block** (a new property), with the message below.
-3. **Migrations for added properties:** a mod declares `[[migrate]]` entries (block, new property, default value);
+3. **Migrations for added properties:** a mod declares them in `register` (`migrate_property`, `migrate_rename`;
+   built 2026-12-10 instead of `[[migrate]]` entries) (block, new property, default value);
    Weld injects them into `resolve_block_state` so old states load with the default. The start check accepts an
    added property only when a migration covers it.
 4. **The load path (E).** The mechanism is proven by a spike (2026-12-10, mod `mods/steel/save_safety_spike`); the
@@ -180,7 +181,7 @@ fails; the function returns `Result<Self, String>` and `main.rs:350` exits clean
 (`chunk_saver/registry.rs:78-82`) and player data is per domain, so `weld-content.toml` lives at `save_path`.
 
 **Migrations** (point 3) are a `head` on `ChunkStorage::resolve_block_state` (`chunk.rs:705`) that answers for old
-states; `PersistentChunk` sits in the private `mod format`, so it also needs `[[widen]]` on that module.
+states. (`PersistentChunk` sits in the private `mod format`, but `chunk_saver` re-exports it, so no `[[widen]]`.)
 
 **What an unloaded chunk causes** (round 3, said plainly): the holder keeps its load error, and every reschedule
 retries the load and logs an error (repeated logs, not a flood); chunks that depend on it during generation fail too,

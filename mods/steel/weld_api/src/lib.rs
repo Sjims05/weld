@@ -41,6 +41,7 @@ use steel_utils::Identifier;
 use text_components::TextComponent;
 
 pub mod content;
+pub mod migrate;
 
 use crate::behavior::items::BlockItem;
 use crate::behavior::{BlockBehavior, BlockBehaviorRegistry, ItemBehavior, ItemBehaviorRegistry};
@@ -115,6 +116,8 @@ pub struct Registered {
     pub items: Vec<ItemRef>,
     /// What vanilla clients are shown instead of each modded block and item.
     pub look_alikes: Vec<LookAlike>,
+    /// Renamed blocks and added properties, so old saves still load.
+    pub migrations: migrate::Migrations,
 }
 
 static REGISTERED: OnceLock<Registered> = OnceLock::new();
@@ -296,6 +299,38 @@ impl<'a> Registrar<'a> {
     ) {
         let Some(item) = item.0 else { return };
         self.item_behaviors.push((self.owner, item, Box::new(make)));
+    }
+
+    /// Old saves have this block without `property` (the mod added it): they load with `default`.
+    pub fn migrate_property(&mut self, block: ModBlock, property: &str, default: &str) {
+        let Some(i) = block.0 else { return };
+        let block = self.infos[i].block;
+        let Some(p) = block.properties.iter().find(|p| p.get_name() == property) else {
+            self.error(format_args!("migrate_property: block \"{}\" has no property `{property}`", block.key));
+            return;
+        };
+        let values = p.get_possible_value_names();
+        if !values.contains(&default) {
+            self.error(format_args!(
+                "migrate_property: `{property}` of \"{}\" has no value `{default}` (it has {})",
+                block.key,
+                values.join(", ")
+            ));
+            return;
+        }
+        self.out.migrations.defaults.push((block.key.clone(), property.to_owned(), default.to_owned()));
+    }
+
+    /// Old saves call this block `<mod id>:<old_name>`: they load as `block`.
+    pub fn migrate_rename(&mut self, old_name: &str, block: ModBlock) {
+        let Some(i) = block.0 else { return };
+        let Some(old) = self.own_key(old_name) else { return };
+        if self.registry.blocks.by_key(&old).is_some() {
+            self.error(format_args!("migrate_rename: \"{old}\" is still a block, so it can't be an old name"));
+            return;
+        }
+        let new = self.infos[i].block.key.clone();
+        self.out.migrations.renames.push((old, new));
     }
 
     /// Adds a block to a block tag that already exists (e.g. "minecraft:mineable/pickaxe").
@@ -684,6 +719,14 @@ pub fn start_check<T>(result: &mut Result<T, String>) {
         Ok(()) => log::info!("[Weld API] start check passed ({})", root.join(content::FILE).display()),
         Err(message) => *result = Err(message),
     }
+}
+
+/// Hook (`head` on `ChunkStorage::resolve_block_state`): see `migrate`.
+pub fn resolve_block_state(
+    chunk: &mut &crate::chunk_saver::PersistentChunk<'_>,
+    index: &mut u16,
+) -> Option<std::io::Result<steel_utils::BlockStateId>> {
+    migrate::resolve_block_state(chunk, index)
 }
 
 /// Hook (`arg` on `register_block_behaviors` in `init_behaviors`): adds the mods' block behaviours.

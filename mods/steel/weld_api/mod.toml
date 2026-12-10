@@ -70,3 +70,11 @@ call = "resolve_worlds"
 arg = 0
 count = 1
 hook = "capture_save_root"
+
+# Migrations (design, cross-cutting §3, point 3): answers for saved block states a mod renamed or gave a
+# new property, before SteelMC's own lookup refuses them.
+[[inject]]
+file = "steel-core/src/chunk_saver/storage/chunk.rs"
+target = "ChunkStorage::resolve_block_state"
+at = "head"
+hook = "resolve_block_state"

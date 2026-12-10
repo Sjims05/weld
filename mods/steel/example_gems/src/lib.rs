@@ -20,6 +20,13 @@ pub fn register(reg: &mut Registrar) {
     });
     reg.block_tag("minecraft:mineable/pickaxe", ore);
     reg.item("ruby").copy_of("minecraft:diamond").looks_like("minecraft:emerald").register();
+
+    // A migration example: say an earlier version had `old_ruby_lamp`, a copy of glowstone (no properties).
+    // Now it's `ruby_lamp`, a copy of the redstone lamp, which has `lit`: old saves still load, unlit.
+    let lamp = reg.block("ruby_lamp").copy_of("minecraft:redstone_lamp").register();
+    reg.block_item(lamp);
+    reg.migrate_rename("old_ruby_lamp", lamp);
+    reg.migrate_property(lamp, "lit", "false");
 }
 
 #[cfg(test)]
@@ -48,5 +55,36 @@ mod tests {
         #[cfg(feature = "test-framework")]
         assert!(crate::behavior::ITEM_BEHAVIORS.get_behavior(item).type_name().contains("BlockItem"));
         let _ = item;
+    }
+
+    #[test]
+    fn an_old_save_of_the_lamp_loads_after_the_rename_and_new_property() {
+        use std::sync::Weak;
+
+        use steel_utils::{BlockPos, ChunkPos};
+
+        use crate::chunk::Chunk;
+        use crate::chunk::section::{ChunkSection, Sections};
+        use crate::chunk::status::ChunkStatus;
+        use crate::chunk_saver::{ChunkStorage, PersistentBlockState};
+
+        init_globals();
+        let pos = ChunkPos::new(0, 0);
+        let sections = Sections::from_owned(vec![ChunkSection::new_empty()].into_boxed_slice());
+        let chunk = Chunk::new(sections, pos, 0, 16, Weak::new());
+        let mut prepared = ChunkStorage::prepare_chunk_save(&chunk, ChunkStatus::Empty, &[], true).unwrap();
+        // the section is all palette entry 0: save it as the old block, without its new property
+        prepared.persistent.block_states[0] =
+            PersistentBlockState { name: Identifier::new("example_gems", "old_ruby_lamp"), properties: Vec::new() };
+        let loaded = ChunkStorage::try_persistent_to_chunk(&prepared.persistent, pos, ChunkStatus::Empty, 0, 16, Weak::new())
+            .expect("the old save loads through the migrations");
+        let lamp = Identifier::new("example_gems", "ruby_lamp");
+        let unlit = REGISTRY.blocks.state_id_from_properties(&lamp, &[("lit", "false")]).unwrap();
+        assert_eq!(loaded.chunk.get_block_state(BlockPos::new(1, 2, 3)), unlit);
+
+        // a name no migration covers still fails as before
+        prepared.persistent.block_states[0] =
+            PersistentBlockState { name: Identifier::new("example_gems", "never_was"), properties: Vec::new() };
+        assert!(ChunkStorage::try_persistent_to_chunk(&prepared.persistent, pos, ChunkStatus::Empty, 0, 16, Weak::new()).is_err());
     }
 }
