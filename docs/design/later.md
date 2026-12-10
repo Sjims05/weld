@@ -92,6 +92,23 @@ part for it. An author who wants all of Java on the client can still ship a Fabr
   caches, the WASM mode (API-only mods need no rebuild), and ready-made builds where the licences allow it
   (cross-cutting §10).
 
+## `weld_api`: what Fabric modders expect (added 2026-12-11)
+
+Built when a real mod (or the WASM API) needs it, not before. Found in step 5e: `weld_api` can add blocks and items
+but not much of what a Fabric modder ships with them, so the example mod sets drops in Rust code.
+
+1. **Mods' data files, in Fabric's layout** (`data/<mod>/...`, vanilla's JSON formats, which SteelMC already reads
+   for vanilla): loot tables, recipes, tags as files, world generation (configured and placed features, biome
+   modifiers: today a modded ore never generates). Without a loot table a block drops nothing (as in Fabric) and a
+   startup warning names it; `drops_like` stays as a shortcut.
+2. **Items with their own settings** (stack size, food, durability, ...) instead of only copying a vanilla item.
+3. **A creative tab** for a mod's items (Weld Client's side).
+4. **New registries, each its own step:** block entities, entities, sounds, particles, enchantments; then fuel,
+   composting and trades.
+
+`copy_of` stays settings only, and behaviour stays a separate choice (`block_behavior`): that matches Fabric and
+Forge, where `Properties.ofFullCopy` copies settings and the class gives the behaviour.
+
 ## Companion mod (beyond Phase 2)
 
 Handshake and ids in [phase2 §3](phase2.md#3-companion-client-mod-roadmap-step-3-what-steps-1-and-2-must-leave-room-for).
@@ -124,7 +141,7 @@ of Java mods.
 | 3 | entity types now or after the companion mod | phase2 §1 | step 1 (proposed: after) |
 | 4 | vanilla clients flag modded ids in commands | phase2 §2 | step 4 |
 | 5 | block textures for vanilla clients (state reuse) | phase2 §2 | later |
-| 6 | recipes and loot from data files at runtime, or code only | phase2 §6 | step 5 |
+| 6 | recipes and loot from data files at runtime, or code only (proposed: data files, Fabric's layout) | later, "`weld_api`: what Fabric modders expect" | when a mod needs it |
 | 7 | ~~loading unknown items~~ answered: silently dropped, so the safety catch covers it | cross-cutting §3 | before removal checks |
 | 8 | persisting mod data (attachments) | cross-cutting §3 | events (step 2) |
 | 9 | WASM call cost acceptable for events | later | WASM mode |
@@ -168,6 +185,8 @@ of Java mods.
 | 2026-12-10 | The decode scope lives in `steel_utils::weld` | round 4: item hooks in steel-registry can't reach `steel_core::mods` |
 | 2026-12-10 | Step 3 split into 3a (registration, start check), 3b (load path per drop kind), 3c (running server, `discard-chunk`) | round 4: one step held too much, and an unloaded chunk needs a way out |
 | 2026-12-10 | Injection order stays the order in the manifest (no `order` field) | simpler; reordering a manifest is a visible change, and "outer" is defined per kind |
+| 2026-12-11 | Mods' data files, item settings, creative tab and new registries go on the roadmap ("`weld_api`: what Fabric modders expect"), built when a mod needs them; 5e sets the example's drops in code | nothing needs them yet; designing for guesses |
+| 2026-12-11 | `copy_of` copies settings, not behaviour | matches Fabric and Forge (`ofFullCopy` plus the block's class) |
 | 2026-12-10 | Round 4 verdict: ready to build steps 1–2; no further paper round | the remaining risks are settled by building and testing |
 | 2026-12-10 | The no-mods check runs in tiers (each change / each step / each phase), in its own copy, with upstream's results saved | a full check takes about an hour; development carries on while it runs |
 | 2026-12-10 | The repo is public; the check runs on GitHub, on each push to main | free, unlimited and faster runners; nothing on the development PC (disk was at 35 GB free) |

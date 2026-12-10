@@ -808,7 +808,10 @@ Fabric API 0.169.0+26.3 (bytecode: networking v1 6.4.4, resource loader v1 3.1.3
      its silent fallback to a plain `Block`, and another mod's content registered first is a `Mismatch` naming it.
    - **Mounting**: an `@ModifyArg` on the `PackRepository` built in `Minecraft.<init>` (the client repository) adds
      a pack source. The `Pack` is built directly (fixed id `weld_client/content`, `PackSource.BUILT_IN`, required,
-     fixed, top), so the client doesn't depend on the bundle's `pack.mcmeta`. The bundle is never unpacked:
+     fixed at the bottom, under every pack the player or server adds, as Fabric places mods' assets, so resource
+     packs can retexture modded content; it lands just under vanilla's (not fixed) pack, which shares no files with
+     it; changed 2026-12-11 from top, which let no pack override it; tested with a player pack), so the client doesn't depend on the bundle's
+     `pack.mcmeta`. The bundle is never unpacked:
      Minecraft reads the zip (`FilePackResources`). A pack that breaks the first reload: Minecraft's recovery keeps
      required packs and ends on the title screen without `onGameLoadFinished`, so the marker sets the bundle aside
      (no loop; checked in the bytecode).
@@ -1028,7 +1031,12 @@ on. Steps 1–3 don't change; they're server-side and needed either way.
      the reason instead of a new download. Not tested yet: `Cached` in game (the fake client covers the server
      side), another content mod, a bundle that throws partway through registration, a broken texture (5e brings
      textures).
-   - **5e:** the ruby mod: textures, drops, a Flint test and an in-game test **with Weld Client**.
+   - ✅ **5e:** the ruby mod: textures, drops, a Flint test and an in-game test **with Weld Client**. Built
+     2026-12-11: original textures, models and blockstates; the ore drops a ruby (itself with silk touch) and the
+     lamp drops itself, both set in code until `weld_api` loads loot tables (later.md); the lamp gets the redstone
+     lamp's behaviour; a Flint test (`weld_api` makes SteelMC's Flint adapter namespace-aware). Weld Client's pack
+     moved to the bottom so resource packs can retexture modded content (tested with a player pack; SteelMC can't
+     send server packs yet). Sjims tested it in game.
 6. **WebAssembly mods** (later.md, decided 2026-12-10: the normal way to write a mod): first a spike, one WASM mod
    that registers a block and reacts to it being used, measuring the call cost; then Weld's own behaviour API
    (replacing the SteelMC types `block_behavior` and `configure` hand out today) and the WASM mode itself.

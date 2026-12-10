@@ -164,3 +164,21 @@ target = "JavaTcpClient::handle_config"
 at = "head"
 async = true
 hook = "steel_login::weld::on_config"
+
+# Flint tests can use mods' blocks: SteelMC's Flint adapter only knows the `minecraft` namespace.
+[[insert]]
+crate = "steel-flint"
+module = "weld"
+source = "insert/steel_flint.rs"
+
+[[inject]]
+file = "steel-flint/src/convert.rs"
+target = "flint_block_to_state_id"
+at = "replace"
+hook = "steel_flint::weld::flint_block_to_state_id"
+
+[[inject]]
+file = "steel-flint/src/convert.rs"
+target = "state_id_to_block"
+at = "replace"
+hook = "steel_flint::weld::state_id_to_block"

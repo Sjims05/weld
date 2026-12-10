@@ -1,0 +1,10 @@
+{
+  "variants": {
+    "lit=false": {
+      "model": "example_gems:block/ruby_lamp"
+    },
+    "lit=true": {
+      "model": "example_gems:block/ruby_lamp_on"
+    }
+  }
+}

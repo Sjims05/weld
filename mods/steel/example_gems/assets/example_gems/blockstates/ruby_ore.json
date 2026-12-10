@@ -1,0 +1,7 @@
+{
+  "variants": {
+    "": {
+      "model": "example_gems:block/ruby_ore"
+    }
+  }
+}

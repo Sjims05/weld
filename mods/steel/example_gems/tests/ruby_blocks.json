@@ -1,0 +1,160 @@
+{
+    "flintVersion": "1.0.0",
+    "name": "example_gems_ruby_blocks",
+    "description": "Ruby ore places like any block; the ruby lamp lights from redstone like the redstone lamp it copies, and goes out again.",
+    "tags": [
+        "registration",
+        "weld"
+    ],
+    "minecraftIds": [
+        "example_gems:ruby_ore",
+        "example_gems:ruby_lamp",
+        "minecraft:redstone_block",
+        "minecraft:stone"
+    ],
+    "dependencies": [],
+    "setup": {
+        "cleanup": {
+            "region": [
+                [
+                    0,
+                    0,
+                    0
+                ],
+                [
+                    3,
+                    3,
+                    3
+                ]
+            ]
+        }
+    },
+    "timeline": [
+        {
+            "at": 0,
+            "do": "fill",
+            "region": [
+                [
+                    0,
+                    0,
+                    0
+                ],
+                [
+                    3,
+                    0,
+                    3
+                ]
+            ],
+            "with": {
+                "id": "minecraft:stone"
+            }
+        },
+        {
+            "at": 1,
+            "do": "place",
+            "pos": [
+                0,
+                1,
+                0
+            ],
+            "block": {
+                "id": "example_gems:ruby_ore"
+            }
+        },
+        {
+            "at": 1,
+            "do": "place",
+            "pos": [
+                2,
+                1,
+                2
+            ],
+            "block": {
+                "id": "example_gems:ruby_lamp"
+            }
+        },
+        {
+            "at": 2,
+            "do": "assert",
+            "checks": [
+                {
+                    "pos": [
+                        0,
+                        1,
+                        0
+                    ],
+                    "is": {
+                        "id": "example_gems:ruby_ore"
+                    }
+                },
+                {
+                    "pos": [
+                        2,
+                        1,
+                        2
+                    ],
+                    "is": {
+                        "id": "example_gems:ruby_lamp",
+                        "lit": "false"
+                    }
+                }
+            ]
+        },
+        {
+            "at": 3,
+            "do": "place",
+            "pos": [
+                3,
+                1,
+                2
+            ],
+            "block": {
+                "id": "minecraft:redstone_block"
+            }
+        },
+        {
+            "at": 6,
+            "do": "assert",
+            "checks": [
+                {
+                    "pos": [
+                        2,
+                        1,
+                        2
+                    ],
+                    "is": {
+                        "id": "example_gems:ruby_lamp",
+                        "lit": "true"
+                    }
+                }
+            ]
+        },
+        {
+            "at": 7,
+            "do": "remove",
+            "pos": [
+                3,
+                1,
+                2
+            ]
+        },
+        {
+            "at": 20,
+            "do": "assert",
+            "checks": [
+                {
+                    "pos": [
+                        2,
+                        1,
+                        2
+                    ],
+                    "is": {
+                        "id": "example_gems:ruby_lamp",
+                        "lit": "false"
+                    }
+                }
+            ]
+        }
+    ],
+    "breakpoints": []
+}
