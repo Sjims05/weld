@@ -2,6 +2,7 @@
 id = "weld_api"
 name = "Weld API"
 version = "0.1.0"
+license = "MIT OR Apache-2.0"
 
 # Code every crate's hooks can reach: steel-utils is the lowest crate, below steel-registry and steel-core.
 [[insert]]

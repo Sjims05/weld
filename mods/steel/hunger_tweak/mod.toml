@@ -1,6 +1,7 @@
 id = "hunger_tweak"
 name = "Hunger Tweak"
 version = "0.2.0"
+license = "MIT OR Apache-2.0"
 init = true
 # SteelMC tests that check vanilla's exhaustion amounts; this mod changes them on purpose.
 changes_tests = [

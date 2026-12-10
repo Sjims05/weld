@@ -89,10 +89,16 @@ pass 3, woven, with mods   the same tests; failures allowed only for tests a mod
 - **The chunk-encoding bench** (`check/steel/`, added identically in every pass) encodes 1,000 real chunks from a
   copy of the test world, uncompressed and compressed, on one thread. First numbers: about 40 ms uncompressed and
   390 ms compressed, so compression costs about 10× the encoding.
-- **It runs in its own copy** (`steel-check`, set in `weld.toml`), so development goes on in `steel-work` while it
-  runs. That costs a second build folder (about 11 GB).
-- **Plain upstream's results are saved** with upstream's commit and the harness's content, and reused until either
-  changes.
+- **It runs on GitHub** (`.github/workflows/check.yml`; the repo is public, so its machines are free and
+  unlimited): on every push to main that changes code or mods, with the no-mods pass when Weld's `src/` changed,
+  and by hand (step / weld / full). The report is the run's summary; the logs are kept as an artifact. It costs the
+  development PC nothing. `weld steel check` still works locally, in a copy of its own (`steel-check`, about 11 GB).
+- **SteelMC is pinned** in `weld.toml` (`repo`, `rev`); `weld steel fetch` checks that commit out, and Weld warns when
+  the local checkout is elsewhere. Updating SteelMC is a change to `rev` (and a full check).
+- **The bench world** is one region of the test world (spawn), committed in `check/steel/bench-world/`, so every
+  check measures the same chunks.
+- **Plain upstream's results are saved** with upstream's commit and the harness's content (on GitHub, in its cache),
+  and reused until either changes.
 - **Not covered yet:** tick time. SteelMC's `entity_tick` bench can be added to the harness when a step needs it.
 - **First full run (2026-12-10), 35 min** with a warm build folder (pass 1: 16 min, of which the bench 10; pass 2:
   12; pass 3: 7). Results: all 4,128 upstream tests pass with no mods, and Flint passes; with the mods, the only
@@ -109,11 +115,10 @@ pass 3, woven, with mods   the same tests; failures allowed only for tests a mod
 | When | What | About |
 |---|---|---|
 | each change | Weld's tests, the weave, the mods' tests (`weld steel test`) | 1–5 min |
-| end of each build step, before its commit | `weld steel check`: the pass with mods, against the saved upstream results; `--weld` adds the no-mods pass when Weld's weaving changed | 20–40 min, in the background |
-| end of a phase, a release, a SteelMC update | `weld steel check --full`: all three passes, plus an in-game test | about 1 hour, plus the play-test |
+| end of each build step | the step's push to main runs the check on GitHub: the pass with mods, against the saved upstream results, plus the no-mods pass when Weld's weaving changed | on GitHub, while the next step starts |
+| end of a phase, a release, a SteelMC update | the check by hand with `full`: all three passes, plus an in-game test | on GitHub, plus the play-test |
 
-A step's commit waits for its check; the next step starts as soon as the check is running. If the check then finds
-something, the fix goes in before the next step's commit.
+The next step starts as soon as a step is pushed; if its check then finds something, the fix goes in first.
 
 ### 2. Spikes for the risky unknowns
 

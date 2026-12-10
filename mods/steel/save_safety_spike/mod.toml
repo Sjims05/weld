@@ -3,6 +3,7 @@
 id = "save_safety_spike"
 name = "Save safety (spike)"
 version = "0.0.1"
+license = "MIT OR Apache-2.0"
 requires = ["weld_api"]
 
 # Open a "decode scope" on the rayon thread, around the chunk decode.

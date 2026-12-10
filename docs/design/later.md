@@ -127,6 +127,8 @@ of Java mods.
 | 2026-12-10 | Injection order stays the order in the manifest (no `order` field) | simpler; reordering a manifest is a visible change, and "outer" is defined per kind |
 | 2026-12-10 | Round 4 verdict: ready to build steps 1–2; no further paper round | the remaining risks are settled by building and testing |
 | 2026-12-10 | The no-mods check runs in tiers (each change / each step / each phase), in its own copy, with upstream's results saved | a full check takes about an hour; development carries on while it runs |
+| 2026-12-10 | The repo is public; the check runs on GitHub, on each push to main | free, unlimited and faster runners; nothing on the development PC (disk was at 35 GB free) |
+| 2026-12-10 | SteelMC is pinned by commit in `weld.toml` | the GitHub check needs to fetch exactly what Weld is built against |
 | 2026-12 | Panics: keep abort, name the mod; catch_unwind around event handlers later | no SteelMC behaviour change now |
 | 2026-12 | Repositories: one Rust workspace; companion, data, back end, website, creator separate | one person, interfaces still moving |
 | 2026-12 | Server hosting in a headless tool, not the desktop app | servers run elsewhere; no UI bloat there |

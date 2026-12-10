@@ -67,6 +67,8 @@ pub struct Manifest {
     pub id: String,
     pub name: Option<String>,
     pub version: Option<String>,
+    /// The mod's licence as an SPDX expression (e.g. "MIT OR Apache-2.0"); shown when the server starts.
+    pub license: Option<String>,
     #[serde(default = "yes")]
     pub enabled: bool,
     /// When true, the mod's `init()` runs as the server starts.

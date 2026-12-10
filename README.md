@@ -42,6 +42,7 @@ cargo run --release -- pumpkin patch                 # only weave
 id = "hunger_tweak"          # the code becomes steel_core::mods::hunger_tweak
 name = "Hunger Tweak"
 version = "0.2.0"
+license = "MIT"              # SPDX licence expression; must suit the server's licence (see Licence)
 init = true                  # call the mod's init() as the server starts
 after = ["other_mod"]        # load after these mods, when present
 requires = ["library_mod"]   # these mods must be present (they load first)
@@ -128,5 +129,8 @@ field of the same name; Weld stops with an error naming both mods.
 
 ## Licence
 
-Weld's own code is under MIT or Apache-2.0, at your option. Mods are compiled into the server, so they follow
-the server's licence (SteelMC: AGPL-3.0, Pumpkin: GPL-3.0).
+Weld's own code is under MIT or Apache-2.0, at your option. A server built with mods is a GPL-3.0 (Pumpkin) or
+AGPL-3.0 (SteelMC) program, so each mod's own licence must be compatible with it (e.g. MIT, Apache-2.0, LGPL-3.0,
+MPL-2.0, GPL-3.0-or-later); mods under All Rights Reserved or non-commercial licences can't be shipped or hosted in
+it. Anyone running a public SteelMC server must offer its players the source, mods included. A mod states its
+licence in `mod.toml` (`license`, an SPDX expression). This is not legal advice.

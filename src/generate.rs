@@ -67,9 +67,15 @@ fn mods_rs(server: &Server, mods: &[Mod]) -> String {
     }
     let names: Vec<_> = mods
         .iter()
-        .map(|m| match &m.manifest.version {
-            Some(v) => format!("{} {v}", m.display_name()),
-            None => m.display_name(),
+        .map(|m| {
+            let mut n = m.display_name();
+            if let Some(v) = &m.manifest.version {
+                n += &format!(" {v}");
+            }
+            if let Some(l) = &m.manifest.license {
+                n += &format!(" ({l})");
+            }
+            n
         })
         .collect();
     s += &format!(

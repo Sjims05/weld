@@ -2,6 +2,7 @@
 id = "food_extras"
 name = "Food Extras"
 version = "0.1.0"
+license = "MIT OR Apache-2.0"
 init = true
 # Hunger Tweak also changes `add_exhaustion`; this mod's changes go inside its.
 after = ["hunger_tweak"]
