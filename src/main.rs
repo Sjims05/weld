@@ -15,6 +15,7 @@ mod config;
 mod edit;
 mod generate;
 mod inject;
+mod package;
 mod sync;
 mod types;
 mod weave;
@@ -28,6 +29,10 @@ use std::time::Instant;
 use config::{Config, Mod, Server};
 
 const USAGE: &str = "usage: weld <server> [patch [--full] | cargo <args> | test | check | fetch]
+       weld mod build <dir>
+
+  mod build    build the WebAssembly mod in <dir> (mod.toml with mode = \"api\", a cdylib on the
+               weld-mod crate) and zip it into <dir>/target/<id>.weld, ready for a server's mods/ folder
 
   patch        weave the mods into the work copy (the default)
   --full       compare every file again instead of trusting the last run
@@ -51,6 +56,15 @@ const USAGE: &str = "usage: weld <server> [patch [--full] | cargo <args> | test 
 fn main() -> Result<()> {
     let args: Vec<String> = std::env::args().skip(1).collect();
     let root = std::env::current_dir()?;
+    if args.first().map(String::as_str) == Some("mod") {
+        let [_, cmd, dir] = args.as_slice() else { bail!("{USAGE}") };
+        if cmd != "build" {
+            bail!("{USAGE}");
+        }
+        let out = package::build(Path::new(dir))?;
+        println!("weld: built {}", out.display());
+        return Ok(());
+    }
     let config: Config =
         toml::from_str(&fs::read_to_string(root.join("weld.toml")).context("reading weld.toml")?).context("reading weld.toml")?;
     let names = config.servers.keys().cloned().collect::<Vec<_>>().join(", ");
@@ -189,8 +203,27 @@ fn test(server: &Server, upstream: &Path, work: &Path, mods: &[Mod]) -> Result<(
     let config_dir = work.join("target/weld-test-config");
     let _ = fs::remove_dir_all(&config_dir);
 
+    // The test packages (tests/packages/*): built as WebAssembly for weld_api's package tests.
+    let packages_dir = work.join("target/weld-test-packages");
+    let _ = fs::remove_dir_all(&packages_dir);
+    if mods.iter().any(|m| m.id() == "weld_api") {
+        fs::create_dir_all(&packages_dir)?;
+        let sources = std::env::current_dir()?.join("tests/packages");
+        let mut dirs: Vec<_> = fs::read_dir(&sources).map(|d| d.filter_map(|e| e.ok()).map(|e| e.path()).collect()).unwrap_or_default();
+        dirs.sort();
+        for dir in dirs.iter().filter(|d| d.join("mod.toml").exists()) {
+            println!("weld: building test package {}", dir.display());
+            let built = package::build(dir)?;
+            fs::copy(&built, packages_dir.join(built.file_name().unwrap()))?;
+        }
+    }
+
     println!("weld: unit tests of the mods (cargo test -p {package} --lib mods::)");
-    let status = cargo(work).args(["test", "-p", package, "--lib", "mods::"]).env("WELD_CONFIG_DIR", &config_dir).status()?;
+    let status = cargo(work)
+        .args(["test", "-p", package, "--lib", "mods::"])
+        .env("WELD_CONFIG_DIR", &config_dir)
+        .env("WELD_TEST_PACKAGES", &packages_dir)
+        .status()?;
     if !status.success() {
         bail!("the mods' unit tests failed");
     }

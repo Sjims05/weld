@@ -72,6 +72,15 @@ companion can put one in its place (decided 2026-12-10, replacing a launcher-onl
   and connects to it, where Minecraft would start its built-in server. The world list, "Create world", pause and
   "Open to LAN" keep working; a server crash doesn't take the game down.
 - Pausing: the companion tells the server when the only player opens the pause menu, and a Weld hook stops the tick.
+- **A mod picker when creating a world** (Sjims, 2026-12-11): a world is a Minecraft version plus a list of mods,
+  saved with the world (Weld already writes the list into every save, `weld-content.toml`). Opening it fetches what
+  is missing, as joining a server does, so no instance manager is needed. The player's own `mods/` folder holds the
+  `.weld` files, separate from the bundle cache (a cache that can always be deleted). `.weld` packages are ready at
+  once; woven mods need a server built for that mix (a ready-made build from the platform, or built on the player's
+  machine, which needs Rust and takes minutes): decided when singleplayer is designed. Later: "use this server's
+  mods in singleplayer", where the licences allow.
+- **Check now (Weld Client):** while a server's bundle is active, its blocks are registered in the game, and so
+  probably in Java singleplayer worlds too, as plain copies; Weld Client should keep them out.
 - A loader of our own isn't needed for this: the loader's core (patching Minecraft's Java code as it loads) only
   works in Java, which is what Fabric already does. Rust runs on the client inside the companion (WebAssembly, or
   native libraries through JNI).
@@ -118,10 +127,40 @@ proposed answer is installing the pack's client content before launch from our l
 fallback; a spike decides. Later: custom screens, entity models, client halves of native mods, and the client parts
 of Java mods.
 
+## Client downloads (added 2026-12-11)
+
+What a player's client fetches when joining (today: one content bundle per server, downloaded at once):
+
+1. **Ask first.** A screen on join lists each mod (name, version, licence, size) and says plainly whether it is
+   **data only** (the block list, textures, names) or **includes code** (runs in a sandbox, step 8), with each mod's
+   source link; "always allow for this server" for regulars. `mod.toml` gets `source = "<url>"` and `homepage`
+   (public SteelMC servers must offer their source anyway, AGPL).
+2. **One piece per mod**, cached by mod id, version and hash: a mod shared by several servers is downloaded once.
+   Only the server's own block list stays per server (switching content still needs a restart).
+3. **From where it is published**, so the author gets the download: the server sends each mod's id, version, hash
+   and where it is published (names of known places, never URLs). The client tries the Weld platform, then
+   Modrinth, then the server itself as the last resort (unpublished or private mods). The hash makes every source
+   safe; a server can't send players to an address of its choosing. CurseForge last, only where authors allow
+   third-party downloads (its API needs a key).
+4. **Modrinth's limit** (300 requests a minute per IP) is per player, not per Weld; lookups are batched by hash
+   (Modrinth's version-files endpoint), so a join costs one or two requests whatever the number of mods.
+
+The aim (Sjims): a player installs Fabric API and Weld Client, nothing else, once most mods are on Weld.
+
+## Minecraft versions (design round needed, added 2026-12-11)
+
+Barely handled today: Weld Client is built for one Minecraft version and the handshake refuses another; Weld pins one
+SteelMC commit (26.3), and a new one can break woven mods' hooks (Weld names them); `.weld` packages depend on Weld's
+API version, not Minecraft's, so they may load on the next version (a vanilla name they use that's gone is reported
+at registration). Missing: a `minecraft = "..."` field or range in `mod.toml`; Weld supporting several SteelMC
+versions side by side; Weld Client builds per Minecraft version; the platform and the mod picker filtering by
+version; upgrading a save to a new Minecraft version (Weld's migrations cover renames within one version).
+
 ## Platform
 
 - **Desktop app:** launcher, mod browser (our `.weld` mods plus Modrinth and CurseForge through their APIs, downloads
-  from their servers; CurseForge only where authors allow third-party downloads), instances and modpacks,
+  from their servers; CurseForge only where authors allow third-party downloads), modpacks (no instance manager:
+  joining a server or opening a singleplayer world fetches what it needs, Sjims 2026-12-11),
   compatibility ratings and fixes, remote management of servers.
 - **Server tool:** headless, from today's CLI: build, run, update, back up; an API the desktop app talks to (auth
   required; open question 10).
@@ -187,6 +226,7 @@ of Java mods.
 | 2026-12-10 | Step 3 split into 3a (registration, start check), 3b (load path per drop kind), 3c (running server, `discard-chunk`) | round 4: one step held too much, and an unloaded chunk needs a way out |
 | 2026-12-10 | Injection order stays the order in the manifest (no `order` field) | simpler; reordering a manifest is a visible change, and "outer" is defined per kind |
 | 2026-12-11 | Mods' data files, item settings, creative tab and new registries go on the roadmap ("`weld_api`: what Fabric modders expect"), built when a mod needs them; 5e sets the example's drops in code | nothing needs them yet; designing for guesses |
+| 2026-12-11 | Client downloads: ask first (data vs code, source links), one cached piece per mod, fetched from where it's published (Weld platform, Modrinth, then the server) by hash; singleplayer worlds with a mod picker; a Minecraft versions design round (Sjims) | the author keeps the download; shared mods download once; no instance manager |
 | 2026-12-11 | `copy_of` copies settings, not behaviour | matches Fabric and Forge (`ofFullCopy` plus the block's class) |
 | 2026-12-10 | Round 4 verdict: ready to build steps 1–2; no further paper round | the remaining risks are settled by building and testing |
 | 2026-12-10 | The no-mods check runs in tiers (each change / each step / each phase), in its own copy, with upstream's results saved | a full check takes about an hour; development carries on while it runs |

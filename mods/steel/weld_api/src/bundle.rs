@@ -48,7 +48,14 @@ pub fn bundle() -> Option<&'static Bundle> {
         return Some(b);
     }
     let registered = super::registered()?;
-    Some(BUNDLE.get_or_init(|| build(registered, ASSETS)))
+    Some(BUNDLE.get_or_init(|| {
+        // The woven mods' embedded assets, then each package's.
+        let mut assets: Vec<(&str, &[u8])> = ASSETS.to_vec();
+        for p in &registered.packages {
+            assets.extend(p.assets.iter().map(|(path, bytes)| (path.as_str(), bytes.as_slice())));
+        }
+        build(registered, &assets)
+    }))
 }
 
 /// Builds the bundle from a registration and the mods' assets (paths like

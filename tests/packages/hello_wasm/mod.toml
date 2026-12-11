@@ -1,0 +1,7 @@
+# A test package for step 6b: registers a block, its item and an item, as a WebAssembly mod.
+id = "hello_wasm"
+name = "Hello WASM"
+version = "0.1.0"
+mode = "api"
+weld_api = "0.1"
+license = "MIT OR Apache-2.0"

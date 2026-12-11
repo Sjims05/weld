@@ -29,7 +29,10 @@ pub fn mod_files(server: &Server, mods: &[Mod]) -> Result<BTreeMap<PathBuf, Stri
                 continue;
             }
             let rel = entry.path().strip_prefix(&src)?;
-            let text = fs::read_to_string(entry.path()).with_context(|| format!("reading {}", entry.path().display()))?;
+            let mut text = fs::read_to_string(entry.path()).with_context(|| format!("reading {}", entry.path().display()))?;
+            if rel.extension().is_some_and(|e| e == "rs") && text.contains("weld_mod::") {
+                text = with_weld_mod_import(&text);
+            }
             if rel == Path::new("lib.rs") {
                 out.insert(dir.join("mod.rs"), text + &helpers_for(m));
             } else {
@@ -42,6 +45,22 @@ pub fn mod_files(server: &Server, mods: &[Mod]) -> Result<BTreeMap<PathBuf, Stri
     }
     out.insert(mods_dir.join("mod.rs"), mods_rs(server, mods)?);
     Ok(out)
+}
+
+/// Brings the generated `weld_mod` module into scope in a mod file that uses it, so a mod's
+/// `use weld_mod::prelude::*;` works woven as it does in a WebAssembly build (where `weld_mod` is a
+/// crate). The line goes after the file's leading inner attributes and doc comments.
+fn with_weld_mod_import(text: &str) -> String {
+    let mut at = 0;
+    for line in text.split_inclusive('\n') {
+        let t = line.trim_start();
+        if t.starts_with("//!") || t.starts_with("#![") || t.is_empty() {
+            at += line.len();
+        } else {
+            break;
+        }
+    }
+    format!("{}#[allow(unused_imports)]\nuse crate::mods::weld_mod;\n{}", &text[..at], &text[at..])
 }
 
 /// Appended to each mod's `lib.rs`: its id and, if it has a `config.toml`, its settings.
@@ -141,6 +160,7 @@ fn mods_rs(server: &Server, mods: &[Mod]) -> Result<String> {
         }
         s += "];\n";
         s += &assets_rs(mods)?;
+        s += &WELD_MOD.replace("LOG", log);
     }
     s += r#"
 /// Used by `tail` injections: runs a function's body as a closure of the function's own return type.
@@ -187,6 +207,44 @@ pub fn __weld_load_config<T: ::serde::de::DeserializeOwned>(id: &str, defaults: 
     }
     Ok(s)
 }
+
+/// The native form of the `weld-mod` crate (crates/weld-mod): the same names, backed by `weld_api`.
+const WELD_MOD: &str = r#"
+/// What mods are written against (the `weld-mod` crate, woven form): the same names as the crate a
+/// WebAssembly mod uses, backed by `weld_api` directly. Weld adds `use crate::mods::weld_mod;` to each
+/// mod file that uses it.
+pub mod weld_mod {
+    pub use super::weld_api::{BlockBuilder, ItemBuilder, ModBlock, ModItem, Registrar};
+
+    /// The names a mod uses.
+    pub mod prelude {
+        pub use super::{BlockBuilder, ItemBuilder, ModBlock, ModItem, Registrar};
+    }
+
+    /// Messages to the server log.
+    pub mod log {
+        pub fn error(message: &str) {
+            LOG::error!("{message}");
+        }
+        pub fn warn(message: &str) {
+            LOG::warn!("{message}");
+        }
+        pub fn info(message: &str) {
+            LOG::info!("{message}");
+        }
+        pub fn debug(message: &str) {
+            LOG::debug!("{message}");
+        }
+    }
+
+    /// Exports a WebAssembly mod's `register`; woven, Weld calls `register` directly, so this is empty.
+    macro_rules! __weld_export {
+        ($register:path) => {};
+    }
+    #[allow(unused_imports)]
+    pub(crate) use __weld_export as export;
+}
+"#;
 
 /// The core crate's `Cargo.toml` with the crates the mods need, or `None` if nothing changes.
 /// Crates the core already has are left as they are.
@@ -259,6 +317,17 @@ fn to_edit_value(v: &toml::Value) -> toml_edit::Value {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn the_weld_mod_import_goes_after_inner_attributes_and_docs() {
+        let text = "//! A mod.\n#![allow(dead_code)]\n\nuse weld_mod::prelude::*;\n";
+        let out = with_weld_mod_import(text);
+        assert_eq!(
+            out,
+            "//! A mod.\n#![allow(dead_code)]\n\n#[allow(unused_imports)]\nuse crate::mods::weld_mod;\nuse weld_mod::prelude::*;\n"
+        );
+        assert!(with_weld_mod_import("fn a() {}").starts_with("#[allow(unused_imports)]\nuse crate::mods::weld_mod;\nfn a"));
+    }
 
     fn temp_mod(id: &str, files: &[&str]) -> Mod {
         let dir = std::env::temp_dir().join(format!("weld-assets-test-{}-{id}", std::process::id()));

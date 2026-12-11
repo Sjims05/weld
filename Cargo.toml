@@ -15,6 +15,9 @@ syn = { version = "2", features = ["full", "visit", "extra-traits"] }
 toml = "1"
 toml_edit = "0.25"
 walkdir = "2"
+# `weld mod build`: reading a built component's imports, and zipping the package.
+wasmparser = "0.264"
+zip = { version = "9", default-features = false, features = ["deflate"] }
 
 # The parser (syn) is slow unoptimised, and weaving parses many server files.
 [profile.dev.package."*"]

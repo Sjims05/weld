@@ -15,3 +15,9 @@ __pycache__/
 *.log
 # The check harness's copy of a world for the benches (weld <server> check)
 /check/*/world/
+
+# Mod-side crates and test packages build on their own
+/crates/*/target
+/crates/*/Cargo.lock
+/tests/packages/*/target
+/tests/packages/*/Cargo.lock

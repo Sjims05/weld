@@ -702,7 +702,14 @@ The test for the whole step: `example_gems` rewritten on `weld-mod` only.
   SteelMC's workspace, Q3 (an older component against newer bindings) and Q4 (the WASI imports of a minimal mod).
   Results go into this document, then a short targeted review of §1 "Versions" and §5 (review 2's advice), before
   6b.
-- **6b Loading:** the `weld-mod` crate (registration part) and the generated `weld_mod` module for woven mods, the
+- **6b Loading (built 2026-12-11):** `mods/steel/weld_api/src/wit/weld.wit` (`weld:api@0.1.0`: the `registrar`
+  interface with `block-builder`/`item-builder` resources, and `log`), `weld_api/src/package.rs` (reading and
+  checking packages, load order, the import and version checks, WASI with nothing behind it and waiting stubbed, a
+  5 s deadline and 64 MiB for `register`, the recorded calls replayed into the `Registrar`), `crates/weld-mod`
+  (the mod side), the generated native `weld_mod` module (plus `use crate::mods::weld_mod;` in mod files that use
+  it), `weld mod build` (`src/package.rs`), test packages in `tests/packages/` built by `weld steel test`. The
+  instance is dropped after `register`; it is kept for the server's run in 6d, when hooks call into it. Planned
+  contents: the `weld-mod` crate (registration part) and the generated `weld_mod` module for woven mods, the
   `weld:api` WIT package (registration part), the `.weld` package, `weld mod build`, loading and registering
   packages in the window (spec list replayed), limits and the WASI subset, the bundle from packages, package versions
   in the start check, the version read from the component's imports, the WASI version check. **First:** freeze the

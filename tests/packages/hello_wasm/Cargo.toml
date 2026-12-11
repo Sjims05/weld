@@ -1,0 +1,14 @@
+[package]
+name = "hello_wasm"
+version = "0.1.0"
+edition = "2024"
+publish = false
+
+[lib]
+crate-type = ["cdylib"]
+
+[dependencies]
+weld-mod = { path = "../../../crates/weld-mod" }
+
+# Its own workspace, so building it here doesn't look for Weld's.
+[workspace]

@@ -1,0 +1,5 @@
+# A test package for step 6b: sleeps (which must return at once), then panics in `register`.
+id = "bad_wasm"
+version = "0.1.0"
+mode = "api"
+weld_api = "0.1"

@@ -1,0 +1,64 @@
+// Weld's API for WebAssembly mods (design: docs/design/wasm.md).
+//
+// Versions (wasm.md §1): additions go in a patch version while on 0.1 (a mod built for 0.1.0 runs on a
+// 0.1.1 server); the server reads a mod's version from its imports. Builders and contexts are resources,
+// not records, so they can grow without breaking older mods.
+package weld:api@0.1.0;
+
+/// Registering blocks and items, in the registration window (the same as a woven mod's `Registrar`).
+/// Handles (`u32`) are this mod's own blocks and items, numbered as registered.
+interface registrar {
+    /// A block being built; finish with `register`.
+    resource block-builder {
+        /// `<mod id>:<name>`.
+        constructor(name: string);
+        /// The vanilla block to start from (settings, shapes, properties). Required.
+        copy-of: func(key: string);
+        /// The vanilla block clients without the mod are shown. Defaults to `copy-of`.
+        looks-like: func(key: string);
+        /// The name players see on its item.
+        name: func(display: string);
+        /// Hardness and blast resistance together.
+        strength: func(value: f32);
+        hardness: func(value: f32);
+        blast-resistance: func(value: f32);
+        friction: func(value: f32);
+        requires-tool: func(value: bool);
+        /// Drops what a vanilla block drops.
+        drops-like: func(key: string);
+        drops-nothing: func();
+        /// Adds the block; mistakes are reported when registration ends.
+        register: func() -> u32;
+    }
+
+    /// An item being built; finish with `register`.
+    resource item-builder {
+        constructor(name: string);
+        copy-of: func(key: string);
+        looks-like: func(key: string);
+        name: func(display: string);
+        register: func() -> u32;
+    }
+
+    /// The item form of one of this mod's blocks.
+    block-item: func(block: u32) -> u32;
+    block-tag: func(tag: string, block: u32);
+    item-tag: func(tag: string, item: u32);
+    migrate-property: func(block: u32, property: string, default: string);
+    migrate-rename: func(old-name: string, block: u32);
+    /// This mod's id.
+    owner: func() -> string;
+}
+
+/// Messages to the server log.
+interface log {
+    enum level { error, warn, info, debug }
+    log: func(level: level, message: string);
+}
+
+world weld-mod {
+    import registrar;
+    import log;
+    /// Runs once, in the registration window.
+    export register: func();
+}

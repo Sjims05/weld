@@ -9,6 +9,11 @@ license = "MIT OR Apache-2.0"
 # it's built (the server, and SteelMC's own tests). Pinned to a major version (its syntax changes).
 [dependencies]
 ctor = "1"
+# WebAssembly mods (design, wasm.md): the runtime (Bytecode Alliance), its WASI support (linked with nothing
+# behind it), and zip for reading `.weld` packages (the version steel-utils already uses).
+wasmtime = "51"
+wasmtime-wasi = "51"
+zip = { version = "9.4.0", default-features = false, features = ["deflate"] }
 
 # Code every crate's hooks can reach: steel-utils is the lowest crate, below steel-registry and steel-core.
 [[insert]]
