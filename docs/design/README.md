@@ -7,6 +7,7 @@ found on paper first. Each system is checked against SteelMC's code (upstream `b
 |---|---|
 | [README.md](README.md) (this page) | the goal, the parts, the repositories, how the systems interact, the two safety nets |
 | [phase2.md](phase2.md) | Phase 2 in full detail: registration, client translation, `weld_api`, the example mod |
+| [wasm.md](wasm.md) | step 6: WebAssembly mods and Weld's own behaviour API (the whole API sketched, step 6 in detail) |
 | [cross-cutting.md](cross-cutting.md) | concerns that touch every system: threads and locks, panics, saving, updates, tooling, monitoring, trust, builds |
 | [later.md](later.md) | later phases as outlines with their risks, open questions, decision log, glossary |
 

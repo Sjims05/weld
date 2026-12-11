@@ -99,8 +99,9 @@ but not much of what a Fabric modder ships with them, so the example mod sets dr
 
 1. **Mods' data files, in Fabric's layout** (`data/<mod>/...`, vanilla's JSON formats, which SteelMC already reads
    for vanilla): loot tables, recipes, tags as files, world generation (configured and placed features, biome
-   modifiers: today a modded ore never generates). Without a loot table a block drops nothing (as in Fabric) and a
-   startup warning names it; `drops_like` stays as a shortcut.
+   modifiers: today a modded ore never generates). Loot moved ahead (2026-12-11): declared drops, one `Loot` model
+   with presets, come in step 6 (wasm.md §4a), and a "loot generated" event for chests and mobs in step 7; loot
+   files only if those aren't enough, read into the same model.
 2. **Items with their own settings** (stack size, food, durability, ...) instead of only copying a vanilla item.
 3. **A creative tab** for a mod's items (Weld Client's side).
 4. **New registries, each its own step:** block entities, entities, sounds, particles, enchantments; then fuel,

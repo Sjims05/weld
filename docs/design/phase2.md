@@ -1037,10 +1037,12 @@ on. Steps 1–3 don't change; they're server-side and needed either way.
      lamp's behaviour; a Flint test (`weld_api` makes SteelMC's Flint adapter namespace-aware). Weld Client's pack
      moved to the bottom so resource packs can retexture modded content (tested with a player pack; SteelMC can't
      send server packs yet). Sjims tested it in game.
-6. **WebAssembly mods** (later.md, decided 2026-12-10: the normal way to write a mod): first a spike, one WASM mod
+6. **WebAssembly mods**, designed in [wasm.md](wasm.md) (draft 2026-12-11), together with Weld's own behaviour
+   API. (later.md, decided 2026-12-10: the normal way to write a mod): first a spike, one WASM mod
    that registers a block and reacts to it being used, measuring the call cost; then Weld's own behaviour API
    (replacing the SteelMC types `block_behavior` and `configure` hand out today) and the WASM mode itself.
-7. Events (step 2), with "before" and "after" kinds.
+7. Events (step 2), with "before" and "after" kinds; also the reacting block hooks and world writes moved here from
+   step 6, and a "loot generated" event for every loot table (wasm.md).
 8. **Client-side mod code**, a design round of its own: how a mod's client part (screens, HUDs, models, client
    physics) is written. First data-driven (the server describes blocks, models and screens; the companion draws
    them), then the goal: **Rust compiled to WebAssembly, run inside the companion** (one language for both sides,
