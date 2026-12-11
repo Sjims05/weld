@@ -26,7 +26,8 @@
 use std::cell::Cell;
 use std::collections::HashMap;
 use std::panic::{AssertUnwindSafe, catch_unwind};
-use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
+use std::time::{Duration, Instant};
 use std::sync::{Arc, Mutex, OnceLock, Weak};
 
 use serde::Deserialize;
@@ -369,8 +370,94 @@ pub(crate) fn stacks(owner: &ModRef, list: Vec<(String, i32)>) -> Vec<ItemStack>
 /// One mod, as hooks call it: its lock, and whether it's switched off.
 struct ModEntry {
     id: &'static str,
-    lock: SyncMutex<()>,
+    /// The mod's lock; what it guards is the mod's time spent in hooks this tick.
+    lock: SyncMutex<Spent>,
     off: AtomicBool,
+}
+
+/// A mod's time in hooks during one tick, and how many ticks in a row it went over its budget (design §6).
+#[derive(Default)]
+struct Spent {
+    tick: u64,
+    time: Duration,
+    /// The last tick that went over the budget, and how many in a row up to it.
+    over_tick: u64,
+    over_in_a_row: u32,
+    last_warning: Option<Instant>,
+}
+
+/// The time limits for a mod's hooks (design §6). The clock counts a busy machine's pauses too, so one slow
+/// tick is only a warning; a failure is a mod that is stuck (one very long tick) or always slow.
+#[derive(Debug, Clone, Copy)]
+struct Limits {
+    /// Over this in one tick: a warning in the log (at most once a minute per mod).
+    budget: Duration,
+    /// Over this in one tick: a failure.
+    limit: Duration,
+    /// Over the budget this many ticks in a row: a failure.
+    ticks: u32,
+}
+
+impl Limits {
+    fn from_settings() -> Self {
+        let s = super::companion::settings();
+        Self {
+            budget: Duration::from_millis(s.tick_budget_ms),
+            limit: Duration::from_millis(s.tick_limit_ms),
+            ticks: s.over_budget_ticks,
+        }
+    }
+}
+
+impl Spent {
+    /// Adds a call's time; `Some(why)` when that makes it a failure.
+    fn add(&mut self, id: &str, tick: u64, took: Duration, limits: Limits) -> Option<String> {
+        if self.tick != tick {
+            self.tick = tick;
+            self.time = Duration::ZERO;
+        }
+        let before = self.time;
+        self.time += took;
+        if self.time > limits.limit {
+            return Some(format!(
+                "it spent {} ms in its hooks in one tick, over the limit of {} ms (tick_limit_ms)",
+                self.time.as_millis(),
+                limits.limit.as_millis()
+            ));
+        }
+        if before > limits.budget || self.time <= limits.budget {
+            return None; // under budget, or this tick was already counted
+        }
+        self.over_in_a_row = if self.over_tick + 1 == tick && self.over_in_a_row > 0 { self.over_in_a_row + 1 } else { 1 };
+        self.over_tick = tick;
+        if self.over_in_a_row >= limits.ticks {
+            return Some(format!(
+                "it went over its budget of {} ms per tick (tick_budget_ms) for {} ticks in a row (over_budget_ticks)",
+                limits.budget.as_millis(),
+                self.over_in_a_row
+            ));
+        }
+        if self.last_warning.is_none_or(|t| t.elapsed() >= Duration::from_secs(60)) {
+            self.last_warning = Some(Instant::now());
+            log::warn!(
+                "[Weld API] mod `{id}` spent {} ms in its hooks in one tick, over its budget of {} ms (tick_budget_ms). \
+                 Not a failure yet; this warning repeats at most once a minute.",
+                self.time.as_millis(),
+                limits.budget.as_millis()
+            );
+        }
+        None
+    }
+}
+
+/// Weld's tick count (`next_tick`): the budget is per tick. Packets are handled between ticks, so a click's
+/// hook counts toward the tick that follows it.
+static TICK: AtomicU64 = AtomicU64::new(0);
+
+/// Hook (`head` on `Server::advance_server_tick`): a new tick starts, and with it every mod's budget.
+pub fn next_tick(_server: &Server) -> Option<(u64, bool)> {
+    TICK.fetch_add(1, Ordering::Relaxed);
+    None
 }
 
 /// A handle to a mod, for calling its hooks (`call`).
@@ -404,7 +491,7 @@ impl ModRef {
     /// The handle for mod `id` (one per mod for the run).
     pub(crate) fn of(id: &'static str) -> Self {
         let mut mods = super::lock(MODS.get_or_init(Mutex::default));
-        Self(mods.entry(id).or_insert_with(|| Box::leak(Box::new(ModEntry { id, lock: SyncMutex::new(()), off: AtomicBool::new(false) }))))
+        Self(mods.entry(id).or_insert_with(|| Box::leak(Box::new(ModEntry { id, lock: SyncMutex::new(Spent::default()), off: AtomicBool::new(false) }))))
     }
 
     /// The mod's id.
@@ -421,8 +508,13 @@ impl ModRef {
 
     /// The one way into a mod (§5). In order: inside another hook, don't call (the caller uses the base or
     /// the declared value); take the mod's lock; skip if the mod was switched off meanwhile; call with the
-    /// marker set. A panic switches the mod off. `None` means the hook didn't run.
+    /// marker set. A panic, or going over the per-tick budget, is a failure (`fail`). `None` means the hook
+    /// didn't run, or failed.
     pub(crate) fn call<R>(&self, hook: &str, f: impl FnOnce() -> R) -> Option<R> {
+        self.call_within(hook, Limits::from_settings(), f)
+    }
+
+    fn call_within<R>(&self, hook: &str, limits: Limits, f: impl FnOnce() -> R) -> Option<R> {
         if INSIDE_MOD.with(Cell::get) {
             log::warn!(
                 "[Weld API] mod `{}`: `{hook}` was reached from inside another hook, so it didn't run (the block's base behaviour did)",
@@ -433,17 +525,26 @@ impl ModRef {
         if self.is_off() {
             return None;
         }
-        let _guard = self.0.lock.lock();
+        let mut spent = self.0.lock.lock();
         if self.is_off() {
             return None;
         }
+        // Timed after the lock: waiting for another call into the mod isn't the mod's time.
+        let start = Instant::now();
         let result = {
             let _inside = Inside::enter();
             catch_unwind(AssertUnwindSafe(f))
         };
-        match result {
-            Ok(value) => Some(value),
-            Err(payload) => {
+        let over = spent.add(self.id(), TICK.load(Ordering::Relaxed), start.elapsed(), limits);
+        drop(spent);
+        match (result, over) {
+            // A native hook can't be stopped midway: it finishes, and then the mod has failed.
+            (Ok(_), Some(why)) => {
+                self.fail(hook, &why);
+                None
+            }
+            (Ok(value), None) => Some(value),
+            (Err(payload), _) => {
                 self.fail(hook, &super::panic_message(&*payload));
                 None
             }
@@ -602,6 +703,34 @@ mod tests {
         assert_eq!(read("on_mod_failure = \"stop\"").unwrap(), OnFailure::Stop);
         assert_eq!(read("on_mod_failure = \"disable\"").unwrap(), OnFailure::Disable);
         assert!(read("on_mod_failure = \"ignore\"").is_err());
+    }
+
+    const LIMITS: Limits = Limits { budget: Duration::from_millis(10), limit: Duration::from_millis(100), ticks: 3 };
+    const MS: Duration = Duration::from_millis(1);
+
+    #[test]
+    fn over_budget_warns_and_only_a_streak_or_the_limit_fails() {
+        // the time is given, not slept, so the test doesn't depend on the machine
+        let mut s = Spent::default();
+        assert_eq!(s.add("t", 1, 8 * MS, LIMITS), None);
+        assert_eq!(s.add("t", 1, 8 * MS, LIMITS), None, "over budget: a warning, tick 1 of 3");
+        assert_eq!(s.add("t", 1, 8 * MS, LIMITS), None, "the same tick counts once");
+        assert_eq!(s.add("t", 2, 20 * MS, LIMITS), None, "tick 2 of 3");
+        assert_eq!(s.add("t", 3, 5 * MS, LIMITS), None, "under budget");
+        assert_eq!(s.add("t", 4, 20 * MS, LIMITS), None, "the streak started again: 1 of 3");
+        assert_eq!(s.add("t", 5, 20 * MS, LIMITS), None);
+        assert!(s.add("t", 6, 20 * MS, LIMITS).unwrap().contains("3 ticks in a row"));
+        let mut s = Spent::default();
+        assert_eq!(s.add("t", 1, 60 * MS, LIMITS), None);
+        assert!(s.add("t", 1, 60 * MS, LIMITS).unwrap().contains("tick_limit_ms"), "stuck: one very long tick");
+    }
+
+    #[test]
+    fn going_over_the_limit_switches_the_mod_off() {
+        let limits = Limits { budget: Duration::from_millis(5), limit: Duration::from_millis(20), ticks: 100 };
+        let m = ModRef::of("test_limit");
+        assert!(m.call_within("slow", limits, || std::thread::sleep(Duration::from_millis(25))).is_none());
+        assert!(m.is_off());
     }
 
     #[test]

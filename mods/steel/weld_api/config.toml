@@ -13,3 +13,13 @@ install_link = "https://github.com/weld-mc/weld-client"
 # "disable": only that mod is switched off until the server restarts; ops are told in chat.
 # (A crash in a woven mod, compiled into the server, stops the server at once, without saving.)
 on_mod_failure = "stop"
+
+# Time limits for a mod's hooks (a tick is 50 ms). The clock also counts pauses of a busy machine, so one slow
+# tick is only a warning; a failure (handled as on_mod_failure says) is a mod that is stuck or always slow.
+# A woven mod's hook can't be stopped midway: it finishes first.
+# Over this many ms in one tick: a warning in the log (at most once a minute per mod).
+tick_budget_ms = 20
+# Over this many ms in one tick: a failure (the mod is stuck).
+tick_limit_ms = 1000
+# Over tick_budget_ms this many ticks in a row: a failure (100 ticks is 5 seconds).
+over_budget_ticks = 100

@@ -4,6 +4,7 @@
 
 use super::weld_api::Registrar;
 use super::weld_api::hooks::{Hand, Used};
+use super::weld_api::state::ModState;
 use super::weld_api::loot::{Loot, Tier, Tool};
 
 pub fn register(reg: &mut Registrar) {
@@ -24,7 +25,7 @@ pub fn register(reg: &mut Registrar) {
     // A migration example: say an earlier version had `old_ruby_lamp`, a copy of glowstone (no properties).
     // Now it's `ruby_lamp`, a copy of the redstone lamp, which has `lit`: old saves still load, unlit.
     // It lights from redstone like the lamp it copies, and drops itself. Right-clicking it with a stick
-    // tells you whether it's lit (a hook); with anything else, it's used as usual.
+    // tells you whether it's lit, and counts the checks (a hook); with anything else, it's used as usual.
     let lamp = reg
         .block("ruby_lamp")
         .copy_of("minecraft:redstone_lamp")
@@ -36,8 +37,14 @@ pub fn register(reg: &mut Registrar) {
             }
             let lit = ctx.state().property("lit").is_some_and(|v| v == "true");
             let hand = if ctx.hand() == Hand::Main { "main" } else { "off" };
+            // The mod's own state: how often a lamp was checked, since the server started.
+            static CHECKS: ModState<u32> = ModState::new(0);
+            let n = CHECKS.with(|n| {
+                *n += 1;
+                *n
+            });
             ctx.tell_player(&format!(
-                "The ruby lamp is {} ({}, {} hand).",
+                "The ruby lamp is {} ({}, {} hand; check {n}).",
                 if lit { "lit" } else { "dark" },
                 ctx.player_name(),
                 hand

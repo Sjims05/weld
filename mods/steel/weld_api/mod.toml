@@ -104,6 +104,13 @@ target = "Server::broadcast_player_join_message"
 at = "head"
 hook = "player_joined"
 
+# Every mod's per-tick budget starts again when a tick starts.
+[[inject]]
+file = "steel-core/src/server/run_loop.rs"
+target = "Server::advance_server_tick"
+at = "head"
+hook = "next_tick"
+
 # Declared drops (design, wasm.md §4a): SteelMC skips a block's loot when it's mined without the correct
 # tool; a modded block's drops decide that themselves (the `correct_tool()` condition), so for those the
 # loot always runs, and `drop_block_loot` marks that a player mined it (other drops have no tool rule).

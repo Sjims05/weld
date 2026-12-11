@@ -51,6 +51,7 @@ pub mod companion;
 pub mod adapter;
 pub mod content;
 pub mod hooks;
+pub mod state;
 pub mod load;
 pub mod loot;
 pub mod migrate;
@@ -62,7 +63,7 @@ pub use load::{check_names, close_scope, keep_on_disk};
 /// The save tools' hook (see `world`).
 pub use world::run_tool;
 /// The join reminder about switched-off mods (see `hooks`).
-pub use hooks::player_joined;
+pub use hooks::{next_tick, player_joined};
 /// The drops' hooks (see `loot`).
 pub use loot::{drop_block_loot, requires_correct_tool};
 

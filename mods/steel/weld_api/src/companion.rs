@@ -44,6 +44,27 @@ pub struct Settings {
     /// What happens when a mod fails while the server runs (see `hooks`).
     #[serde(default)]
     pub on_mod_failure: super::hooks::OnFailure,
+    /// Each mod's time in its hooks per tick, in milliseconds: over it, a warning (see `hooks`).
+    #[serde(default = "default_tick_budget_ms")]
+    pub tick_budget_ms: u64,
+    /// Over this in one tick: a failure.
+    #[serde(default = "default_tick_limit_ms")]
+    pub tick_limit_ms: u64,
+    /// Over the budget this many ticks in a row: a failure.
+    #[serde(default = "default_over_budget_ticks")]
+    pub over_budget_ticks: u32,
+}
+
+const fn default_tick_budget_ms() -> u64 {
+    20
+}
+
+const fn default_tick_limit_ms() -> u64 {
+    1000
+}
+
+const fn default_over_budget_ticks() -> u32 {
+    100
 }
 
 pub fn settings() -> &'static Settings {
@@ -228,7 +249,7 @@ mod tests {
 
     #[test]
     fn the_install_message_names_the_link() {
-        let s = Settings { require_companion: true, install_message: "Get it at {link}".into(), install_link: "https://x".into(), on_mod_failure: super::super::hooks::OnFailure::Stop };
+        let s = Settings { require_companion: true, install_message: "Get it at {link}".into(), install_link: "https://x".into(), on_mod_failure: super::super::hooks::OnFailure::Stop, tick_budget_ms: 20, tick_limit_ms: 1000, over_budget_ticks: 100 };
         assert_eq!(install_message(&s), "Get it at https://x");
     }
 }

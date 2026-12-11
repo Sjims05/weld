@@ -723,6 +723,12 @@ The test for the whole step: `example_gems` rewritten on `weld-mod` only.
   per-mod lock, `ModState<T>`, the per-tick budget. (The write queue and re-reading state after the base come with
   the reacting hooks in step 7.) So native hooks never ship with different
   rules from WASM ones.
+  **Hooks and their rules (2026-12-11):** `weld_api/src/hooks.rs`: `.on_used`/`.on_drops` (closures),
+  `ModRef::call` (marker, lock, and two time limits, timed after the lock: over `tick_budget_ms` (20) in a
+  tick is a warning; over `tick_limit_ms` (1000) in one tick, or over the budget `over_budget_ticks` (100) ticks in a
+  row, is a failure), failures
+  per `on_mod_failure`; `weld_api/src/state.rs`: `ModState<T>` (`new`, `lazy`, `with`, `get`, `set`). A handled
+  use answers `SuccessServer`, so the server sends the arm swing the client can't predict.
   **Built so far (2026-12-11):** `weld_api/src/loot.rs` (the model, presets, conditions, tiers, the evaluator, the
   startup check and warning, and two hooks in SteelMC's mining code: `requires_correct_tool` is replaced so a
   modded block's loot always runs, and `drop_block_loot` marks that a player mined it, since only then does
@@ -920,6 +926,7 @@ folding in (a `0.1.0` mod against a `0.1.1` host, see the 6a table).
 | 2026-12-11 | In a spelled-out `Loot`, the block's own item is `.this_block()` (6c) | Rust can't have the preset `Loot::itself()` and a method `.itself()` on one type |
 | 2026-12-11 | `vanilla_behavior` generated in SteelMC's build script; the adapter by `[[delegate]]` (6c) | the generated assignments only exist at build time; a general delegate feature keeps the adapter complete as SteelMC adds methods |
 | 2026-12-11 | Block hooks are closures (or named functions) on the block builder: `.on_used(..)`, `.on_drops(..)` (Sjims, 6c) | one place per block; less code for small hooks; a named function keeps big ones tidy; the same source works in WASM (closures kept in the mod, called by number) |
+| 2026-12-11 | The per-tick budget has two limits: over 20 ms in a tick is a warning; over 1 s in one tick, or over budget 100 ticks in a row, is a failure (Sjims) | the clock counts a busy machine's pauses, and with "stop" as the default a false alarm would stop a healthy server |
 | 2026-12-11 | Woven mods keep SteelMC's `panic = "abort"`: a panic in a woven mod stops the server, without saving (Sjims) | a woven mod is part of the server you built; players wouldn't want the server without it |
 | 2026-12-11 | `on_mod_failure` defaults to `"stop"` (was `"disable"`); everyone online is told before the clean stop; with `"disable"`, ops are told in chat, and ops who join later too (Sjims) | a server with a mod missing halfway confuses players; the next start runs the mod again, so the admin notices |
 | 2026-12-11 | Explosions reduce every declared drop unless `.explosion_proof()` (kept, 6c) | vanilla's own tables only skip it where an explosion can't happen (the shears branch) |
