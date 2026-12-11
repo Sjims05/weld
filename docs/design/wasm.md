@@ -747,7 +747,10 @@ The test for the whole step: `example_gems` rewritten on `weld-mod` only.
     appends `impl BlockBehavior for ModBlockBehavior` to the trait's own file (so every name in the signatures
     resolves); every method passes the call on to `base`, except `own` ones (the struct's inherent methods:
     `get_drops`) and `skip` ones (`type_name`, left to its default).
-  - Not yet: the "partly vanilla" warning list.
+  - The "partly vanilla" list is generated in the build script too (`weld_partly_vanilla`): other vanilla blocks
+    as constructor arguments, the vanilla-keyed tables (`build/*.json`), and blocks SteelMC's code names (tests,
+    worldgen and generated code left out). 336 of 1,032 behaviours are on it; diamond ore and the redstone lamp
+    aren't. Registering a copy of one with `vanilla_behavior()` logs a warning with the reason.
 - **6d Hooks over WASM:** hook exports looked up by name, traps and the first-trap rule, deadlines and
   epochs, the stubbed waiting, `on_mod_failure`.
 - **6e The ruby mod** on `weld-mod`, both forms (no drop code left: declared `Loot`), a small

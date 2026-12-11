@@ -583,6 +583,14 @@ impl BlockBuilder<'_, '_> {
             ));
             return ModBlock(None);
         }
+        if self.vanilla
+            && let Some(why) = crate::behavior::block_behaviors::weld_partly_vanilla(source)
+        {
+            log::warn!(
+                "[Weld API] block \"{key}\": vanilla_behavior() of \"{copy_key}\" is only partly vanilla, so some of it still \
+                 acts on \"{copy_key}\" itself: {why}"
+            );
+        }
         let states = u32::from(source.state_count());
         let used = u32::from(reg.registry.blocks.next_state_id);
         if used + states > MAX_STATES {
@@ -999,6 +1007,20 @@ mod tests {
         reg.owner = "t";
         let _ = reg.block("soft_ore").copy_of("minecraft:diamond_ore").register();
         assert!(!reg.out.blocks[0].config.requires_correct_tool_for_drops, "not copied from diamond ore");
+    }
+
+    #[test]
+    fn partly_vanilla_blocks_are_known_with_the_reason() {
+        use crate::behavior::block_behaviors::weld_partly_vanilla as why;
+        use steel_registry::vanilla_blocks as b;
+        assert!(why(&b::PUMPKIN_STEM).unwrap().contains("other vanilla blocks (attached_pumpkin_stem, pumpkin)"));
+        assert!(why(&b::COPPER_BLOCK).unwrap().contains("weathering table"));
+        assert!(why(&b::SCAFFOLDING).unwrap().contains("scaffolding_block.rs"));
+        // what the ruby mod copies acts fully as vanilla
+        assert_eq!(why(&b::DIAMOND_ORE), None);
+        assert_eq!(why(&b::REDSTONE_LAMP), None);
+        // a mineshaft placing oak logs, or a test naming them, isn't partly vanilla
+        assert_eq!(why(&b::OAK_LOG), None);
     }
 
     #[test]
