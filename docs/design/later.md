@@ -147,6 +147,23 @@ What a player's client fetches when joining (today: one content bundle per serve
 
 The aim (Sjims): a player installs Fabric API and Weld Client, nothing else, once most mods are on Weld.
 
+## Which mods work together (idea, Sjims 2026-12-11)
+
+Building a modpack often fails on mods that clash. A **compatibility book** on the platform records which mod
+versions work together and which don't, and the modpack builder uses it:
+
+- **Adding a mod:** each of its versions shows a warning icon if it clashes with a mod already in the pack; "details"
+  names the mods it clashes with (and, where known, why).
+- **"Find a working set":** for the pack's Minecraft version, search every version of every mod in the pack for a
+  combination with no known clash, without dropping any mod (a constraint search over versions); say so when none
+  exists.
+- **Where the knowledge comes from:** nobody knows before someone tries, so it is recorded once someone has:
+  - detected by Weld: weaving conflicts (two mods replacing the same function, both replacing a block's drops),
+    registration errors, start-check failures, crashes with the mod set that was running (opt-in reports from
+    servers, the platform's build service, singleplayer);
+  - user reports where Weld can't detect it ("these two together break X"), confirmed by others or by a fix.
+- Fits Phase 5 (checker, ratings and community fixes): a clash can link to a community fix that resolves it.
+
 ## Minecraft versions (design round needed, added 2026-12-11)
 
 Barely handled today: Weld Client is built for one Minecraft version and the handshake refuses another; Weld pins one
