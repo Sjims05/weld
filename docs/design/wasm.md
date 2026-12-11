@@ -1,6 +1,6 @@
 # WebAssembly mods and Weld's own API (build step 6)
 
-Status: **draft, 2026-12-11; review rounds 1 and 2 folded in; Sjims's answers to Q7 and Q8 folded in (2026-12-11).** Part of Phase 2 (`phase2.md`, build order step 6). The decision to
+Status: **draft, 2026-12-11; review rounds 1 and 2 folded in; Sjims's answers folded in; 6a spike and the targeted review folded in (2026-12-11).** Part of Phase 2 (`phase2.md`, build order step 6). The decision to
 make WebAssembly the normal way to write a mod is in `later.md` ("WASM mode").
 
 Two depths, on purpose (Sjims, 2026-12-11):
@@ -62,8 +62,8 @@ is the shared source of truth). Weld Client stays separate (different language a
 - **Builds and distribution.** Packages are built by the mod author (`weld mod build`); the server only loads them.
   Compiled machine code is cached per package hash (§3).
 - **Dependencies (new).** `wasmtime` (Bytecode Alliance, the reference WebAssembly runtime; host side) and
-  `wit-bindgen` (Bytecode Alliance; mod side). Both well-known and well-tested. Latest seen: wasmtime 52.0.0-rc.1,
-  wit-bindgen 0.64.0 (`cargo search`, 2026-12-11). wasmtime is large: it adds build time to the woven server (§7
+  `wit-bindgen` (Bytecode Alliance; mod side). Both well-known and well-tested. Used: wasmtime 51.0.1 (newest stable;
+  52 is a release candidate), wit-bindgen 0.64.0 (2026-12-11). wasmtime is large: it adds build time to the woven server (§7
   budget).
 
 ---
@@ -85,14 +85,16 @@ it is expressed; areas marked *later* are not built in step 6.
   `State` (a block state id), `World` (an index). Positions (`BlockPos`) and item stacks (`Stack { item, count,
   components }`) are values. A mod never stores a handle across restarts; it stores names.
 - **Registration.** As today: `Registrar` with builders (`block`, `item`, `block_item`, tags, migrations), called
-  once in the registration window. Over WIT the builder becomes one call with a record (`register-block(spec) ->
-  block`), wrapped back into the builder by the mod-facing crate, so authors write the same code as now.
+  once in the registration window. Over WIT the builder is a **resource** (`block-builder`, with a method per
+  builder call and `register() -> block`), wrapped by the mod-facing crate, so authors write the same code as now.
+  Not a record: records are typed by their structure, so adding one field breaks every older mod; adding a method
+  to a resource doesn't (targeted review; how WASI grows too).
 - **Behaviours (step 6).** A mod gives a block or item a set of *hooks* (§4). Only the hooks it implements are
   called; everything else is the block's base behaviour. Base behaviour is either none (a plain block) or the
   copied vanilla block's own (`vanilla_behavior()`, §4): the Weld equivalent of picking a Java class in Fabric.
-- **World access (step 6, small).** Reads (`block-at`, `has-neighbor-signal`, `is-raining`…) answer immediately.
+- **World access.** Reads (`block-at`, `has-neighbor-signal`, `is-raining`…) answer immediately (step 6).
   Writes (`set-block`, `drop-stack`, `schedule-tick`, `play-sound`…) are *queued* and applied when the hook returns
-  (§5). The list grows as mods need it.
+  (§5); they come in step 7 with the reacting hooks (Q8). The list grows as mods need it.
 - **Events (step 7).** Global hooks ("before a player breaks a block", "after a player joins") exported by the mod
   the same way as block hooks: the host calls only mods that subscribed. "Before" events return a verdict (cancel or
   not); "after" events are queued notifications (decision 2026-12, later.md).
@@ -120,19 +122,25 @@ it is expressed; areas marked *later* are not built in step 6.
 - **Networking (later).** Custom payloads per mod (`<mod>:<channel>`), bytes in and out, through the host.
 - **Commands (later).** A declarative command tree the host turns into Brigadier nodes, with a hook per command.
 - **Client side (step 8).** A second WIT *world* for the companion (screens, HUDs), same handle rules.
-- **Versions.** One WIT package `weld:api@0.N.M`. Within a minor version, only additions. The host implements the
-  newest interface and keeps adapters for older minors it still supports; a package built against a newer interface
-  than the host has is refused. A breaking change bumps `0.N`, and the host keeps the previous one for at least one
-  release. **Exports are the tricky part** (review 1): the component model has no optional exports, so one export
-  per hook would break every older mod the day a hook is added. Chosen (review 2): the host generates bindings
-  **once per supported minor version** (wasmtime's `bindgen!` in a module per version) and picks them by the
-  package's `weld_api` version, so it never asks an older mod for a hook its version didn't have. Each hook is its
-  own typed export; `weld-mod`'s `export!` fills in "not implemented" for hooks a mod doesn't write, and the hook set
-  the mod declares at registration stays the cheap check. Fallback if the spike finds a problem: one
-  `dispatch(list<u8>)` export with Weld's own encoding (robust, untyped). A single variant export (round 1's idea)
-  is dropped: adding a case changes the export's type, so older components would likely fail the type check too.
-  Imports are easier: wasmtime's linker matches semver-compatible imports. Serving two minors side by side is built
-  when a second minor exists; step 6 has one.
+- **Versions** (rewritten after the 6a spike and the targeted review; tested). One WIT package `weld:api`.
+  - **Numbering:** `0.1.P` until the API settles, then `1.M.P`. Additions go in a patch version while on 0.1
+    (wasmtime treats `0.1.x` as compatible with each other, but `0.1` and `0.2` as different), and in a minor version
+    once on 1.x. A breaking change bumps `0.N` or the major; the host then keeps the previous bindings for at least
+    one release.
+  - **Imports** are matched by semver: a mod built for `0.1.0` links against a `0.1.1` host with more functions
+    (tested in 6a).
+  - **Exports are looked up by name**, not through generated bindings that require every export: the host
+    instantiates through the `Linker` and fetches each hook with `get_typed_func`; a missing export means "hook not
+    implemented" (tested in 6a: a `0.1.0` mod without the `0.1.1` hook `placed` instantiates, and calling `drops` by
+    name works). So no bindings per version until a breaking change.
+  - **Contexts and builders are resources**, not records (see Registration), so they can grow.
+  - **The version comes from the component**, not from `mod.toml`: its imports name it (`weld:api/host@0.1.0`).
+    A `mod.toml` whose `weld_api` disagrees, or a package needing a newer version than the server has, is refused
+    with both versions named.
+  - **WASI is a second version axis:** a mod imports the `wasi:*@0.2.x` its Rust toolchain chose (0.2.12 in 6a).
+    A mod needing a newer WASI than the server's wasmtime provides is refused with both versions named.
+  - **The declared hook set** is derived by `weld-mod` from the mod's code, never written by hand, so it can't
+    disagree with the exports; `export!` stubs return `Default`/`Pass`.
 
 ---
 
@@ -165,7 +173,7 @@ hot hooks (random ticks).
 **Package (`.weld`)**: a zip.
 
 ```
-mod.toml            id, name, version, mode = "api", weld_api = "0.N", requires
+mod.toml            id, name, version, mode = "api", weld_api = "0.1" (checked against the component's imports), requires
 mod.wasm            the component
 assets/<id>/...     client assets (go into the content bundle, as today)
 data/<id>/...       data files (reserved; none are read in step 6)
@@ -316,7 +324,7 @@ redstone lamp's own logic):
 
 | Hook | SteelMC method | Kind | Returns |
 |---|---|---|---|
-| `drops(ctx)` | `get_drops` (`block/mod.rs:393`) | deciding | `Drops` (stacks, "itself", or `Default`); may not queue writes |
+| `drops(ctx)` | `get_drops` (`block/mod.rs:393`) | deciding | stacks, or `Default` (the declared `Loot`, §4a); may not queue writes |
 | `used(ctx)` | `use_item_on` only (`block/mod.rs:528`) | deciding | `Handled` (maps to `InteractionResult::Success`) or `Pass` (the base runs) |
 | `placed(ctx)` | `on_place` | reacting | nothing (step 7, Q8) |
 | `neighbor_changed(ctx)` | `handle_neighbor_changed` | reacting | nothing (step 7, Q8) |
@@ -347,7 +355,7 @@ can still answer `Handled`/`Pass` and send the player a message; a small test mo
   `copy_block` sets every state's flag when it contains `random_tick`. Then the base's `random_tick` also runs on
   states vanilla never ticks; usually harmless, documented.
 - Item hooks: `used(ctx)` only (right click in the air: SteelMC's `ItemBehavior::use_item`, `behavior/item.rs:314`).
-- More hooks are added as mods need them; adding one is a minor interface version (a new `hook-call` case, §1).
+- More hooks are added as mods need them; adding one is an additive version (a new export, looked up by name, §1).
 
 ### 4a. Declared drops: the `Loot` model (Sjims, 2026-12-11)
 
@@ -382,7 +390,8 @@ Loot::new().pick([("example_gems:ruby", 3), ("minecraft:emerald", 1)])          
 Loot::new().chance_by_level("minecraft:fortune", [0.05, 0.0625, 0.083, 0.1], |l| l.item("example_gems:ruby"))
 ```
 
-- **Conditions are generic:** `correct_tool()` (§ tiers below), `silk_touch()`, `shears()`, `enchantment(id, levels)` for any enchantment (modded ones
+- **Conditions are generic:** `correct_tool()` (§ tiers below), `tool_tier(tier)` (the held tool's tier, any tool
+  type; combine with `tool_tag("minecraft:pickaxes")` for pickaxes only), `silk_touch()`, `shears()`, `enchantment(id, levels)` for any enchantment (modded ones
   too, once they exist), `tool(item)`, `tool_tag(tag)`, `chance(p)`, `chance_by_level(enchantment, [..])`, and
   `all`/`any`/`not` to combine them. More are added as mods need them (for example `broken_by(...)`: a block hit by a
   projectile or an explosion is not mined).
@@ -396,7 +405,9 @@ Loot::new().chance_by_level("minecraft:fortune", [0.05, 0.0625, 0.083, 0.1], |l|
   the block, so a missing declaration is never silent. This replaces today's `Loot::Copied` default (the source's
   table, which made the ruby lamp drop a redstone lamp), and today's `drops_like`/`drops_nothing` builder methods
   (now `Loot::like`/`Loot::nothing`).
-- **`Loot::like("minecraft:oak_door")`** is a preset like the others (it was `drops_like(...)`, a second place
+- **`Loot::like("minecraft:oak_door")`** wraps vanilla's table in `when(correct_tool())` (targeted review: vanilla's
+  tables don't hold the tool rule, the block flag does, and Weld lifts that skip for declared loot), so it keeps
+  the tier rule like every preset. It is a preset like the others (it was `drops_like(...)`, a second place
   to set drops, until Sjims's rule): vanilla's own loot for that block, with that block's item swapped for this
   one. For blocks whose drops depend on their state in fiddly ways (doors and beds drop once for two halves, a
   double slab drops two), where declaring by hand is easy to get wrong. The exception, not the normal way.
@@ -421,9 +432,37 @@ Loot::new().chance_by_level("minecraft:fortune", [0.05, 0.0625, 0.083, 0.1], |l|
     (`block_breaking.rs:454-501`, `has_correct_tool`). For blocks with declared `Loot`, `weld_api` hooks that spot
     so the loot runs and decides (checked in 6c). Vanilla blocks keep vanilla's rule.
   - A new tier between vanilla's needs modded tools that know about it (item settings, later).
-- **Vanilla blocks' drops** (making vanilla diamond ore drop coal with a stone pickaxe) are changing existing loot:
-  step 7, with the "loot generated" event, in the same syntax (`reg.vanilla_block("minecraft:diamond_ore")
-  .drops(...)`); two mods changing the same block's drops refuse to start, naming both.
+- **Block tiers can be read:** `block.tier()` (from `.mined_with`, or vanilla's `needs_*_tool` tags), with
+  `.below()`/`.above()` (step 6).
+- **Changing other blocks' drops** (vanilla's, or another mod's) is step 7, with the "loot generated" event, in the
+  same syntax (Sjims, 2026-12-11):
+  - `reg.blocks().with_tag("c:ores").each(|reg, ore| ...)` goes through blocks. It is the **only** way to go through
+    blocks, and it runs **at the end of registration, over every block** (vanilla and all mods), so load order
+    doesn't matter: a mod added later gets the rule too, as long as it tags its blocks. Weld provides the common
+    `c:ores` tag (Fabric's convention; vanilla has only per-metal tags such as `minecraft:gold_ores`) and fills it
+    for vanilla's ores.
+  - `reg.block(ore).drops(...)` on a block the mod doesn't own **changes** its drops; `Loot::current()` is the
+    block's drops as they stand (vanilla's, or what its own mod declared), so a change can keep them.
+  - Several mods changing one block apply in mod order (dependencies first, then by id), each wrapping the result
+    so far. Two mods that both **replace** a block's drops without `Loot::current()` refuse to start, naming both.
+  - **Example mod: `ore_pieces`** (Sjims's idea, written when step 7 lands, to show what the drop system can do).
+    An ore mined one tier too low with a pickaxe drops a piece instead of nothing: gold ore with a stone pickaxe
+    gives a gold piece, iron ore with a wooden one an iron piece; wrong tool otherwise: nothing; right tier: as
+    vanilla. The whole mod:
+
+    ```rust
+    fn register(reg: &mut Registrar) {
+        reg.blocks().with_tag("c:ores").each(|reg, ore| {
+            let Some(below) = ore.tier().and_then(|t| t.below()) else { return };   // coal: nothing below wood
+            let piece = reg.item(format!("{}_piece", ore.name())).register();
+            reg.block(ore).drops(Loot::new()
+                .when(correct_tool(), |l| l.preset(Loot::current()))
+                .when(all([tool_tag("minecraft:pickaxes"), tool_tier(below)]), |l| l.item(piece)));
+        });
+    }
+    ```
+
+    Modded ores tagged `c:ores` get pieces too. Each piece needs a texture (one file per piece, or a shared look).
 - **Block presets** work the same way: a function taking a block builder and adding tool, tier, sound and drops.
 
 **Evaluation.** The host evaluates a `Loot` in `get_drops` (before any `drops` hook) with SteelMC's loot context:
@@ -441,13 +480,14 @@ struct ModBlockBehavior {
     base: Box<dyn BlockBehavior>,     // vanilla_behavior() or DefaultBlockBehavior
     owner: ModRef,                    // the instance to call (§5)
     hooks: HookSet,                   // bit per hook the mod implements
+    loot: Loot,                       // the declared drops (§4a); Loot::nothing() if none
 }
 impl BlockBehavior for ModBlockBehavior {
     fn get_drops(&self, state, ctx) -> Option<Vec<ItemStack>> {
-        if !self.hooks.has(DROPS) { return self.base.get_drops(state, ctx); }
+        // never the base's: that is the copied block's loot table (§4a)
+        if !self.hooks.has(DROPS) { return Some(self.loot.evaluate(state, ctx)); }
         match self.owner.call_drops(state, ctx.to_value()) {         // §5
-            Ok(Drops::Default) => self.base.get_drops(state, ctx),
-            Err(_) => Some(Vec::new()),   // a failed drops hook drops nothing: the base would drop the copied block's loot (a diamond)
+            Ok(Drops::Default) | Err(_) => Some(self.loot.evaluate(state, ctx)),  // the declared Loot; nothing declared: nothing
             Ok(d) => Some(d.into_stacks()),
         }
     }
@@ -459,8 +499,9 @@ impl BlockBehavior for ModBlockBehavior {
   SteelMC's default for any method SteelMC adds later. Weld reads the trait at weave time; a method it can't
   delegate (a new signature shape) fails the weave with a message. Two details: `cfg` attributes are copied
   (`type_name` is `cfg(feature = "test-framework")`), and `type_name` is not delegated, so tests see the adapter.
-- A modded block **without** hooks and without `vanilla_behavior()` gets no adapter at all (`DefaultBlockBehavior`,
-  as today): zero cost.
+- Every modded block gets the adapter, because `get_drops` must evaluate its declared `Loot` (targeted review: a
+  block falling through to the base would drop the copied block's loot). Its other methods delegate, so the cost is
+  one indirect call.
 
 ### Performance budget
 
@@ -477,9 +518,9 @@ impl BlockBehavior for ModBlockBehavior {
 
 **The problem.** Hooks are called from several threads at once (§0). And a hook that changes the world can cause
 another hook of the same mod: the ruby lamp's `neighbor_changed` sets a block, whose neighbour is another ruby lamp,
-whose `neighbor_changed` is the same mod. In the component model, calling into an instance that is already running
-traps **(component model rule; unverified for wasmtime 52: spike)**; with a lock around the instance it would
-deadlock instead.
+whose `neighbor_changed` is the same mod (step 7, when writes come). wasmtime 51 **allows** calling into an instance
+that is already running (6a), and guest code isn't written for it; with a lock around the instance it would deadlock
+instead. Either way Weld must prevent it.
 
 ### Options
 
@@ -492,8 +533,20 @@ deadlock instead.
 **Chosen: A.** Writes are applied in the order queued, through SteelMC's normal `set_block` (so neighbour updates
 and nested hooks happen after, in a fresh call). Reads during a hook see the world before that hook's writes;
 documented, and the same in native and WASM builds (native mods use the same queue and lock, so behaviour doesn't
-depend on the build). Contention is small because packets and ticks never overlap (§0); B stays the upgrade if the
-spike says otherwise, with "mod globals are per world" stated in the API.
+depend on the build). Writes and the queue come in step 7 (Q8); the lock comes in step 6.
+
+**Measured (6a):** one call is 1.2 µs with or without the lock. With 4 threads all calling one mod, a waiting call
+takes about 11-15 µs (4 × 2.9-3.7 µs). `drops` doesn't only run on rare player actions: explosions, pistons and
+blocks broken by neighbour updates call it from tick workers (`world/level_effects.rs:323-342,390-397`), so one
+explosion over modded ore is hundreds of calls in one tick, possibly from several worlds at once. That still costs
+well under a millisecond, so the lock stays for step 6; B is the upgrade if step 7's per-tick hooks need it, with
+"mod globals are per world" stated in the API.
+
+**Where the checks sit** (targeted review): one function enters a mod (`ModRef::call`), used by the adapter now and
+by events in step 7. In order: check the marker (if set, don't call: use the base or the declared value), take the
+lock, re-check "switched off", set the epoch deadline, call, release. The marker is checked **before** the lock,
+since the lock isn't re-entrant. Time spent waiting for the lock doesn't count against the per-tick budget (a
+contended mod isn't blamed for waiting).
 
 **Order and races** (review 1):
 
@@ -518,7 +571,10 @@ Tests: a hook that reads a neighbour of its own kind finishes; a mod's own write
 Longer term, read-path answers (signal, shape) should be declarative tables given at registration (state → value),
 so reads never need mod code and the marker stays a backstop that logs an error (review 2).
 
-**Lock order.** SteelMC calls behaviours without holding world locks, checked on every step 6 path (review 1):
+**Lock order.** SteelMC calls behaviours without holding world locks. Step 6's paths (targeted review): breaking
+(`player/game_mode/block_breaking.rs:612-630`: the attributes guard is a temporary, the block entity an `Arc`),
+destroying blocks (`world/level_effects.rs:390-397`), clicking (`player/game_mode/item_interaction.rs:59`, no
+inventory lock). Step 7's paths (review 1):
 neighbour updates (`world/block_updates/mod.rs:665-667`), random ticks (the section read guard is dropped before
 `random_tick`, `chunk/full_chunk/mod.rs:230-243`), scheduled ticks (only an `Arc` batch is held,
 `chunk/chunk_map/scheduled_ticks.rs:51-61`), and `on_place` (after the section write is released,
@@ -568,8 +624,8 @@ Fabric silently removes it.)
 **Sandbox** (changed in review 1): Rust's standard library on `wasm32-wasip2` imports WASI interfaces even for
 trivial code (stderr, exit, environment, clocks, random), so "imports only `weld:api`" would refuse every Rust mod.
 Instead the host links WASI with **nothing behind it**: no folders, no network, an empty environment; stderr goes
-to the mod's log (so panic messages reach the log); random works; clocks can be read, but **waiting is stubbed** (review 2): `wasi:io/poll` and the clock's
-`subscribe` return at once, because a mod sleeping inside host code would block the tick worker where the epoch
+to the mod's log (so panic messages reach the log); random works; clocks can be read, but **waiting is stubbed** (review 2; tested in 6a): the clock's
+`subscribe-duration`/`subscribe-instant` return an always-ready pollable, so a sleep returns at once, because a mod sleeping inside host code would block the tick worker where the epoch
 deadline is never checked. stderr is rate-limited; stdout goes to the log too. A package importing anything beyond
 `weld:api` and that WASI subset (files with folders, sockets) is refused at load; the runtime denial behind it is
 tested separately (a component built to pass the import check that still tries to open a file).
@@ -588,7 +644,7 @@ a failure (`on_mod_failure`).
 | `vanilla_behavior` built for the wrong block | modded lamp changes the vanilla lamp's states | Flint: lit ruby lamp next to an unlit vanilla lamp; only the ruby one changes | 6c |
 | Re-entry deadlock or trap | server hangs or hooks fail | spike test: a hook that sets a block next to its own kind; Flint test of the lamp chain | 6a, 6d |
 | Lock contention | slow ticks with many modded blocks | spike bench: one thread per world (2–3), 100k calls; `drops` measured with a real stack, not an empty record | 6a |
-| Queued writes lost on a trap | half-applied changes | unit test: a hook that queues writes then traps applies none | 6d |
+| Queued writes lost on a trap | half-applied changes | unit test: a hook that queues writes then traps applies none | step 7 |
 | A trap reaches SteelMC | server crash | unit test: trapping hook falls back to base, server state intact | 6d |
 | Endless loop | tick never ends | unit test: loop hook is interrupted (the test advances the epoch by hand, so it runs the production path deterministically) | 6d |
 | `used` called twice per click | double effects | unit test: one click, one call (per hand) | 6c |
@@ -596,24 +652,26 @@ a failure (`on_mod_failure`).
 | A condition matches wrongly | wrong drops for specific tools | unit tests per condition: enchantment levels (exact, range), tool item and tag, `all`/`any`/`not` | 6c |
 | A block with no declared drops | silently drops nothing | startup warning test | 6c |
 | `Loot::like` swaps the wrong item | a door copy drops two doors or an oak door | unit tests: copied door, double slab, bed | 6c |
+| `tool_tier` or `.below()` off by one | gold ore pieces from a wooden pickaxe | unit tests: every vanilla tier pair, pickaxe vs shovel | 6c |
+| A block-going-through rule misses later mods | a modded ore gets no piece | test: a mod registered after `ore_pieces` with a `c:ores` block gets the rule | step 7 |
 | Presets ignore the tier | wrong tool still drops | test: ruby ore with `Loot::ore` and a stone pickaxe drops nothing, with an iron one drops | 6c |
 | The wrong-tool skip in SteelMC still cancels declared loot | the coal example drops nothing | Flint or unit test: `not(correct_tool())` branch drops coal with a stone pickaxe; vanilla diamond ore unchanged | 6c |
 | `.mined_with` speed differs from vanilla | wrong mining time, client and server disagree | test: break time with the right and wrong tool equals a vanilla block of the same tier | 6c |
-| `placed` hook writing its own state | endless updates | test: stopped by the per-tick budget, mod switched off | 6c |
-| Reacting hook sees a stale state or a gone block | wrong decisions | test: lamp `tick` hook sees the state after the base turned it off | 6c |
+| `placed` hook writing its own state | endless updates | test: stopped by the per-tick budget, mod switched off | step 7 |
+| Reacting hook sees a stale state or a gone block | wrong decisions | test: lamp `tick` hook sees the state after the base turned it off | step 7 |
 | A mod sleeps through WASI | tick worker blocked | test: a component that sleeps returns at once | 6d |
 | Many slow calls in one tick | long ticks | test: per-tick budget switches the mod off | 6d |
 | Malformed package (zip bomb, `..`, extra files) | refused too late or extracted outside | unit tests with bad packages | 6b |
 | Package versions missing from the start check | wrong "mod changed" answers | start check test with a package | 6b |
-| The marker left set while writes apply | a mod's own chain silently stops | test: a write reaches the same mod's hook | 6c |
+| The marker left set while writes apply | a mod's own chain silently stops | test: a write reaches the same mod's hook | step 7 |
 | `on_mod_failure = "stop"` panics or skips saving | unsaved data lost | test: a failing mod with "stop" ends in a normal shutdown with the world saved | 6d |
 | A switched-off mod's blocks vanish or change | world damage | test: after switch-off, the blocks are still there and save and load by name | 6d |
 | Ids differ between woven and WASM forms of a mod | client bundle mismatch | parity: content list identical in both forms | 6e |
 | Package reaches files or the network | sandbox escape | WASI linked with no folders and no network; loader refuses other imports; unit test with a component that tries to open a file | 6b |
 | Package ships compiled code | arbitrary native code runs | strict package layout refuses it; unit test | 6b |
 | A hook's read calls into a mod (signal hooks later) | self-deadlock or two-lock deadlock | thread-local marker; test: a hook reading a neighbour of its own kind finishes | 6d |
-| `random_tick` hook never runs | silent dead feature | test: block with the hook gets random ticks | 6c |
-| A reacting hook replaces the base | ruby lamp stops reacting to redstone | Flint: ruby lamp with a `neighbor_changed` hook still lights | 6c |
+| `random_tick` hook never runs | silent dead feature | test: block with the hook gets random ticks | step 7 |
+| A reacting hook replaces the base | ruby lamp stops reacting to redstone | Flint: ruby lamp with a `neighbor_changed` hook still lights | step 7 |
 | `vanilla_behavior()` on a block-entity class | invalid block entity, errors | registration refuses it; unit test | 6c |
 | A mod keeps working after a trap | calls into a poisoned instance fail repeatedly | test: after one trap the mod is switched off | 6d |
 | Old compiled-code cache used with a new wasmtime | crash or refusal at load | cache key includes the wasmtime version; unit test | 6b |
@@ -637,7 +695,7 @@ The test for the whole step: `example_gems` rewritten on `weld-mod` only.
 
 ## Build order (step 6)
 
-- **6a Spike** (throwaway, in a scratch crate, not woven): wasmtime 52 + a component built for `wasm32-wasip2`
+- **6a Spike (done, 2026-12-11; results above "Self-review"):** wasmtime 51 + a component built for `wasm32-wasip2`
   exporting `register` and two hooks. Measures and answers: call cost (target < 1 µs; `drops` with a real stack),
   lock cost with one thread per world, whether a trapped instance can be entered again, entering a busy instance,
   epoch interruption and stubbed waiting, compile time and instance memory, the added build time of wasmtime in
@@ -647,13 +705,15 @@ The test for the whole step: `example_gems` rewritten on `weld-mod` only.
 - **6b Loading:** the `weld-mod` crate (registration part) and the generated `weld_mod` module for woven mods, the
   `weld:api` WIT package (registration part), the `.weld` package, `weld mod build`, loading and registering
   packages in the window (spec list replayed), limits and the WASI subset, the bundle from packages, package versions
-  in the start check.
+  in the start check, the version read from the component's imports, the WASI version check. **First:** freeze the
+  registration interface as resources (§1 "Versions") and test it against a mod built for the previous patch.
 - **6c Behaviours, native:** the `Loot` model, its presets and evaluator, `.mined_with`, the "nothing declared"
   warning; generated `vanilla_behavior`, the generated adapter, hooks in the registrar and
-  `weld-mod`, **and the rules that don't depend on the form** (review 2): the per-mod lock, `ModState<T>`, the write
-  queue, the marker, re-read state after the base, the per-tick budget. So native hooks never ship with different
+  `weld-mod`, **and the rules that don't depend on the form** (review 2): `ModRef::call` with the marker, the
+  per-mod lock, `ModState<T>`, the per-tick budget. (The write queue and re-reading state after the base come with
+  the reacting hooks in step 7.) So native hooks never ship with different
   rules from WASM ones.
-- **6d Hooks over WASM:** the per-version bindings and hook exports, traps and the first-trap rule, deadlines and
+- **6d Hooks over WASM:** hook exports looked up by name, traps and the first-trap rule, deadlines and
   epochs, the stubbed waiting, `on_mod_failure`.
 - **6e The ruby mod** on `weld-mod`, both forms (no drop code left: declared `Loot`), a small
   test mod with a `drops` hook and a `used` hook, Flint parity, in-game check with Weld Client.
@@ -664,13 +724,13 @@ The test for the whole step: `example_gems` rewritten on `weld-mod` only.
    character from the server-side `weld_api`).
 2. Do hooks get a `World` handle per call or is "the world the block is in" implicit? (Proposed: in the context
    record.) 6c.
-3. How a component-model host serves two minor versions of `weld:api` side by side, and whether adding a case to
-   the `hook-call` variant keeps older components loadable (otherwise: a versioned encoding for `dispatch`). Spike,
-   6a.
-4. Does `wasm32-wasip2` build components on our nightly without extra tools (it should: Tier 2 since about Rust
-   1.82, using `wasm-component-ld`)? Which WASI interfaces does a minimal mod import? Spike, 6a. Fallback:
-   `wasm32-unknown-unknown` plus `wasm-tools component new`.
-5. Per-mod lock (option A, §5) or per-world instances: decided by the spike's contention numbers. 6a.
+3. ~~Serving two minor versions side by side~~ answered by the spike (6a results): one linker holds every
+   supported version's imports, and the host picks bindings per mod. Per-version bindings confirmed.
+4. ~~Does `wasm32-wasip2` build components without extra tools; which WASI imports~~ answered by the spike: yes
+   (plain `cargo build --target wasm32-wasip2`); the imports are listed in the 6a results.
+5. ~~Per-mod lock or per-world instances~~ answered by the spike: the lock stays for step 6 (6a results), revisited
+   with step 7's per-tick hooks.
+6. ~~One hook or the whole mod~~ decided 2026-12-11: the whole mod, with `on_mod_failure = "disable" | "stop"`.
 7. ~~**For Sjims:** should copied blocks drop "like the copied block, but itself"? (review 2) Today `copy_of` points
    the drops at the source's loot table (the ruby lamp dropped a redstone lamp). Proposed: the host evaluates the
    source's loot table and swaps the source block's own item for the modded block's item. Doors, beds, slabs,
@@ -683,7 +743,41 @@ The test for the whole step: `example_gems` rewritten on `weld-mod` only.
    test mod that does (a lamp chain, a block that reacts to clicks), or move writes and reacting hooks to step 7,
    where events need the same queue. Before 6c.~~ Decided 2026-12-11 (Sjims): move them to step 7; step 6 builds
    `drops`, `used` and reads.
-6. ~~One hook or the whole mod~~ decided 2026-12-11: the whole mod, with `on_mod_failure = "disable" | "stop"`.
+
+## 6a spike results (2026-12-11)
+
+A throwaway workspace outside the repo (`C:\MineTing\Coding\weld-spike-wasm`): two guest components built with
+`cargo build --release --target wasm32-wasip2` (wit-bindgen 0.64, `weld:api@0.1.0` and `@0.2.0`, which adds one hook
+export), and a host on **wasmtime 51.0.1** (the newest stable; 52 is a release candidate) with epoch interruption
+on. Windows, release build.
+
+| Question | Result | What it means for the design |
+|---|---|---|
+| Builds components without extra tools (Q4) | yes; a minimal mod is 93 KiB | `weld mod build` is `cargo build --target wasm32-wasip2` plus packaging |
+| WASI imports of a minimal Rust mod (Q4) | `wasi:io/{poll,error,streams}`, `wasi:clocks/{monotonic-clock,wall-clock}`, `wasi:cli/{stdout,stderr,stdin,environment,exit,terminal-*}`, all `@0.2.12` | no filesystem or sockets: the "linked with nothing behind it" subset is exactly these |
+| Compile / instantiate | compile ~25 ms for 93 KiB; instantiate 0.3 ms | no compiled-code cache needed in step 6 (as decided) |
+| Memory | 1.1 MiB of linear memory after `register` | 64 MiB limit is generous |
+| Call cost (target < 1 µs) | near-empty call 0.53 µs; `drops` with strings in and a stack out 1.2 µs | fine for `drops`/`used`; strings dominate, so hot hooks (step 7) should pass ids, not strings |
+| One instance behind a lock | 1 thread: 1.2 µs/call; 4 threads hammering it: 3.7 µs per call as throughput, so a waiting call takes about 11-15 µs | contention hurts, but `drops`/`used` are rare events; the lock stays for step 6 (simpler, one state per mod as modders expect, same as native). Step 7's per-tick hooks revisit it |
+| One instance per thread | 4 threads: 0.31 µs per call overall | the fallback if step 7 needs it, at the cost of per-world mod state |
+| Endless loop, deadline 10 epochs (~1 ms each) | stopped after 15 ms | epoch interruption works as designed |
+| Calling an instance after a trap (epoch or panic) | `cannot enter component instance` | confirms review 1: the first trap ends the instance; first trap switches the mod off |
+| A mod sleeping through WASI, 10 ms deadline | returned after 1.01 s (the deadline is only checked once back in wasm) | confirms review 2: waiting must be stubbed |
+| Waiting stubbed (`subscribe-duration`/`-instant` shadowed with an always-ready pollable) | the 1 s sleep returns after 38 µs, no error | the stub works and is friendlier than a trap; chosen |
+| A host call re-entering the same instance | **allowed** by wasmtime 51 (it returned normally) | wasmtime doesn't stop re-entry, so Weld's marker (§5) is what does: needed anyway, since the per-mod lock isn't re-entrant and guest code isn't written for it |
+| 0.1 mod against 0.2 bindings, and the reverse | refused at instantiation (imports `weld:api/host@0.1.0` vs `@0.2.0` don't match: for 0.x versions every minor is a different version) | additions go in patch versions while on 0.1 (§1) |
+| 0.1.0 mod against a 0.1.1 host with one more import and one more hook export | generated bindings refuse it (`no export placed`); plain `Linker` instantiation works, `drops` is found by name and `placed` reads as missing | exports looked up by name; no bindings per version until a breaking change (§1) |
+| 0.1 mod, a linker with both 0.1 and 0.2 host imports, 0.1 bindings | works | one linker serves every supported version; the host picks the bindings by the mod's `weld_api` version |
+| wasmtime's build cost | a clean release build of the host (wasmtime + wasmtime-wasi) took 4 min 17 s | a one-time cost in SteelMC's workspace; incremental builds reuse it. Measured again when woven in 6b |
+| API details | wasmtime 51 has its own `wasmtime::Error`/`Result` (not anyhow) | write host code against `wasmtime::Result` |
+
+**Changes from the results:** waiting is stubbed with an always-ready pollable (not a trap); versions as in §1
+(patch additions on 0.1, imports by semver, exports by name); hot hooks should avoid strings (noted for step 7); the
+lock stays for step 6.
+
+**Not covered by the spike:** wasmtime inside SteelMC's own workspace (dependency clashes, build time there); that
+adding a field to a record breaks an old mod (expected, pins down the "resources" rule); a mod built against a
+newer WASI: all in 6b. The spike measured linear memory only, not compiled code or store overhead.
 
 ## Self-review (2026-12-11)
 
@@ -747,12 +841,29 @@ followed by a short targeted review of §1 "Versions" and §5 with the spike's r
   using fuel; more bug-table rows; the `weld-mod` crate and `ModState<T>` placed in steps.
 - **Scope questions for Sjims:** Q7 (drops of copied blocks), Q8 (which hooks step 6 builds).
 
+## Targeted review after the spike (2026-12-11)
+
+A fresh reviewer re-ran the spike and read §1 "Versions", §5 and the whole document for contradictions (7.5/10;
+"ready for 6b once the record rule and the version source are settled"). Its versions claim was tested before
+folding in (a `0.1.0` mod against a `0.1.1` host, see the 6a table).
+
+- **Important:** records can't grow (contexts and builders are now resources); exports can be looked up by name, so
+  no bindings per version (tested); the version comes from the component's imports; WASI is a second version axis;
+  `drops` runs on tick workers too (explosions), so "rare" was wrong (the lock still holds up); the marker check
+  sits in the one function that enters a mod, before the lock; the adapter fell back to the base's loot, which §4a
+  removed (now the declared `Loot`, also after a failed hook); `Loot::like` lost the tool rule (now wrapped in
+  `correct_tool()`).
+- **Smaller:** epoch deadline set after the lock, lock waits outside the budget; the hook set derived, not declared;
+  the lock numbers stated as latency; step-6 lock paths recorded; leftovers from older decisions fixed (writes and
+  reacting hooks marked step 7 in §1, §5, the build order and the bug table; wasmtime 51; a superseded decision
+  struck through).
+
 ## Decision log (this document)
 
 | Date | Decision | Why |
 |---|---|---|
 | 2026-12-11 | One design for WASM loading and Weld's behaviour API; the whole API sketched, step 6 in detail | the WIT interface is a contract: designing only what the ruby mod needs could box later areas in; designing everything in detail means guessing |
-| 2026-12-11 | Loot tables are not part of step 6; drops are a hook | SteelMC compiles loot tables into code and can't load them (`loot/table_registry.rs:11-18`); an interpreter is its own piece of work |
+| 2026-12-11 | ~~Loot tables are not part of step 6; drops are a hook~~ (superseded by the `Loot` model, §4a) | SteelMC compiles loot tables into code and can't load them (`loot/table_registry.rs:11-18`); an interpreter is its own piece of work |
 | 2026-12-11 | Components on wasmtime (option A) | typed, versioned interface; core WASM stays the fallback if calls are too slow |
 | 2026-12-11 | `vanilla_behavior()` from Weld-generated constructors | every vanilla class with its real arguments, no hand table |
 | 2026-12-11 | Adapter generated from the trait | a hand delegate silently drops methods SteelMC adds |
@@ -768,6 +879,9 @@ followed by a short targeted review of §1 "Versions" and §5 with the spike's r
 | 2026-12-11 | Packages registered through a spec list replayed into the `Registrar` (review 2) | the `Registrar` borrows the registry and can't live in a wasmtime store |
 | 2026-12-11 | The per-mod lock, write queue, marker and budget are built in 6c with native hooks (review 2) | native and WASM mods must follow the same rules from the first build |
 | 2026-12-11 | Waiting in WASI stubbed; a per-mod per-tick time budget (review 2) | a sleeping or many-times-slow mod would stall ticks past any per-call deadline |
+| 2026-12-11 | `tool_tier` and block tiers (step 6); going through blocks only at the end of registration over every block, `Loot::current()`, changes applied in mod order, the `c:ores` tag (step 7); the `ore_pieces` example (Sjims) | load order never matters; changing drops keeps one place and one syntax |
+| 2026-12-11 | Versions: `0.1.P` additions, imports by semver, exports looked up by name, contexts and builders as resources, version read from the component (6a + targeted review) | tested: a 0.1.0 mod runs on a 0.1.1 host; records would break old mods on every added field |
+| 2026-12-11 | A failed `drops` hook falls back to the declared `Loot` (targeted review) | the host holds it, so no mod code runs; never the copied block's loot |
 | 2026-12-11 | No compiled-code cache in step 6 (review 2) | compiling is fast for small mods; cached code is unchecked native code |
 | 2026-12-11 | ~~Copied blocks drop like their source with items swapped; `drops_replacing`~~ → declared drops: one `Loot` model (presets as plain functions, generic conditions, chances and weights), nothing declared drops nothing with a warning, `drops_like` (later the preset `Loot::like`) for doors, beds and slabs; the same model for chests and mobs; a "loot generated" event in step 7 (Sjims) | explicit and familiar (Fabric's loot tables and datagen helpers); easy for the general case, anything for the specific one; works without loot files SteelMC can't load |
 | 2026-12-11 | ~~Mining tiers stay separate from loot: `.mined_with` sets `requires_tool`~~ → `.mined_with(tool, tier)` says only how a block is mined (tags, tier, speed); whether the wrong tool drops is the loot condition `correct_tool()`, included in every preset; `weld_api` lets declared loot run with the wrong tool (Sjims) | one place decides drops; `.mined_with` would otherwise silently cancel `.drops` |

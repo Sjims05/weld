@@ -1042,7 +1042,8 @@ on. Steps 1–3 don't change; they're server-side and needed either way.
    that registers a block and reacts to it being used, measuring the call cost; then Weld's own behaviour API
    (replacing the SteelMC types `block_behavior` and `configure` hand out today) and the WASM mode itself.
 7. Events (step 2), with "before" and "after" kinds; also the reacting block hooks and world writes moved here from
-   step 6, and a "loot generated" event for every loot table (wasm.md).
+   step 6, a "loot generated" event for every loot table, changing other blocks' drops, and the `ore_pieces`
+   example mod (wasm.md §4a).
 8. **Client-side mod code**, a design round of its own: how a mod's client part (screens, HUDs, models, client
    physics) is written. First data-driven (the server describes blocks, models and screens; the companion draws
    them), then the goal: **Rust compiled to WebAssembly, run inside the companion** (one language for both sides,
