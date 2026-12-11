@@ -643,12 +643,13 @@ fn replay(reg: &mut Registrar<'_>, ops: Vec<Op>) {
                         Setting::Hardness(v) => b.hardness(v),
                         Setting::BlastResistance(v) => b.blast_resistance(v),
                         Setting::Friction(v) => b.friction(v),
-                        Setting::RequiresTool(v) => b.requires_tool(v),
+                        // The 0.1 interface's flag, until it gets `mined-with` (6d).
+                        Setting::RequiresTool(v) => b.configure(move |c| c.requires_correct_tool_for_drops = v),
                     };
                 }
                 b = match &spec.drops {
-                    Some(Drops::Like(k)) => b.drops_like(k),
-                    Some(Drops::Nothing) => b.drops_nothing(),
+                    Some(Drops::Like(k)) => b.drops(super::loot::Loot::like(k)),
+                    Some(Drops::Nothing) => b.drops(super::loot::Loot::nothing()),
                     None => b,
                 };
                 blocks.push(b.register());

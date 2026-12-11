@@ -56,6 +56,49 @@ arg = 0
 count = 1
 hook = "item_behaviors"
 
+# `vanilla_behavior()` (design, wasm.md §4): steel-core's build script generates vanilla's behaviour
+# assignments; this adds, from the same statements, a function building any vanilla block's behaviour for a
+# modded copy (`behavior::block_behaviors::weld_vanilla_behavior`).
+[[insert]]
+crate = "steel-core"
+module = "weld"
+source = "insert/steel_core_build.rs"
+build = true
+
+[[inject]]
+file = "steel-core/build/build.rs"
+target = "main"
+at = "after"
+call = "blocks::build"
+count = 1
+hook = "crate::weld::add_vanilla_behavior"
+
+# The adapter every modded block gets (src/adapter.rs): every `BlockBehavior` method passes the call on to
+# the block's base behaviour, generated from the trait so methods SteelMC adds later are covered too.
+# `get_drops` (the declared drops) and `spawn_after_break` (no experience after the wrong tool) are Weld's; `type_name` keeps the default, so tests see the adapter.
+[[delegate]]
+file = "steel-core/src/behavior/block/mod.rs"
+trait = "BlockBehavior"
+for = "adapter::ModBlockBehavior"
+field = "base"
+own = ["get_drops", "spawn_after_break"]
+skip = ["type_name"]
+
+# Declared drops (design, wasm.md §4a): SteelMC skips a block's loot when it's mined without the correct
+# tool; a modded block's drops decide that themselves (the `correct_tool()` condition), so for those the
+# loot always runs, and `drop_block_loot` marks that a player mined it (other drops have no tool rule).
+[[inject]]
+file = "steel-core/src/player/game_mode/block_breaking.rs"
+target = "requires_correct_tool"
+at = "replace"
+hook = "requires_correct_tool"
+
+[[inject]]
+file = "steel-core/src/player/game_mode/block_breaking.rs"
+target = "drop_block_loot"
+at = "head"
+hook = "drop_block_loot"
+
 # The start check (design, cross-cutting §3): before any world loads, the save's content list is compared
 # with this server's content; on a problem the start stops with SteelMC's own clean error. The `after`
 # comes first: an earlier injection is the outer one, and the `arg` sits inside the call it wraps.

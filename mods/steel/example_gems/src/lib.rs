@@ -2,101 +2,36 @@
 //! With Weld Client players see them as they are (textures in `assets/`); without it, the server
 //! requires Weld Client by default.
 
-use std::sync::Arc;
-
-use steel_registry::REGISTRY;
-use steel_registry::blocks::BlockRef;
-use steel_registry::item_stack::ItemStack;
-use steel_utils::value_providers::IntProvider;
-use steel_utils::{BlockPos, BlockStateId, Identifier};
-
-use super::weld_api::{ModItem, Registrar};
-use crate::behavior::blocks::{DropExperienceBlock, RedstoneLampBlock};
-use crate::behavior::{BlockBehavior, BlockLootContext, BlockPlaceContext};
-use crate::world::World;
+use super::weld_api::Registrar;
+use super::weld_api::loot::{Loot, Tier, Tool};
 
 pub fn register(reg: &mut Registrar) {
+    // Diamond ore's settings and behaviour (its experience), mined like it, dropping a ruby: itself with
+    // silk touch, more with fortune, nothing with the wrong tool.
     let ore = reg
         .block("ruby_ore")
         .copy_of("minecraft:diamond_ore")
         .looks_like("minecraft:redstone_ore")
         .strength(4.0)
+        .vanilla_behavior()
+        .mined_with(Tool::Pickaxe, Tier::Iron)
+        .drops(Loot::ore("example_gems:ruby"))
         .register();
     reg.block_item(ore);
-    reg.block_tag("minecraft:mineable/pickaxe", ore);
-    let ruby = reg.item("ruby").copy_of("minecraft:diamond").looks_like("minecraft:emerald").register();
-    // Copying diamond ore copies its settings (strength, needing an iron pickaxe), not its behaviour or
-    // loot: it drops a ruby, itself with silk touch, and experience like an ore.
-    reg.block_behavior(ore, move |block| Box::new(RubyOre::new(block, ruby)));
+    reg.item("ruby").copy_of("minecraft:diamond").looks_like("minecraft:emerald").register();
 
     // A migration example: say an earlier version had `old_ruby_lamp`, a copy of glowstone (no properties).
     // Now it's `ruby_lamp`, a copy of the redstone lamp, which has `lit`: old saves still load, unlit.
-    let lamp = reg.block("ruby_lamp").copy_of("minecraft:redstone_lamp").register();
-    reg.block_item(lamp);
     // It lights from redstone like the lamp it copies, and drops itself.
-    reg.block_behavior(lamp, |block| Box::new(RubyLamp { lamp: RedstoneLampBlock::new(block), block }));
+    let lamp = reg
+        .block("ruby_lamp")
+        .copy_of("minecraft:redstone_lamp")
+        .vanilla_behavior()
+        .drops(Loot::itself())
+        .register();
+    reg.block_item(lamp);
     reg.migrate_rename("old_ruby_lamp", lamp);
     reg.migrate_property(lamp, "lit", "false");
-}
-
-/// The ruby ore: experience like diamond ore's, and its own drops.
-struct RubyOre {
-    experience: DropExperienceBlock,
-    block: BlockRef,
-    ruby: ModItem,
-}
-
-impl RubyOre {
-    const fn new(block: BlockRef, ruby: ModItem) -> Self {
-        let experience = DropExperienceBlock::new(block, IntProvider::Uniform { min_inclusive: 3, max_inclusive: 7 });
-        Self { experience, block, ruby }
-    }
-}
-
-impl BlockBehavior for RubyOre {
-    fn get_state_for_placement(&self, context: &BlockPlaceContext<'_>) -> Option<BlockStateId> {
-        self.experience.get_state_for_placement(context)
-    }
-
-    /// One ruby; the ore itself when mined with silk touch.
-    fn get_drops(&self, _state: BlockStateId, context: &BlockLootContext<'_>) -> Option<Vec<ItemStack>> {
-        let silk_touch = context
-            .tool()
-            .is_some_and(|tool| tool.get_enchantment_level(&Identifier::vanilla_static("silk_touch")) > 0);
-        if silk_touch {
-            return Some(vec![ItemStack::new(REGISTRY.items.by_block(self.block))]);
-        }
-        Some(self.ruby.get().map(ItemStack::new).into_iter().collect())
-    }
-
-    fn spawn_after_break(&self, state: BlockStateId, world: &Arc<World>, pos: BlockPos, tool: &ItemStack, drop_experience: bool) {
-        self.experience.spawn_after_break(state, world, pos, tool, drop_experience);
-    }
-}
-
-/// The ruby lamp: the redstone lamp's behaviour, dropping itself rather than a redstone lamp.
-// Until `weld_api` loads mods' loot tables (roadmap), drops are set in code.
-struct RubyLamp {
-    lamp: RedstoneLampBlock,
-    block: BlockRef,
-}
-
-impl BlockBehavior for RubyLamp {
-    fn get_state_for_placement(&self, context: &BlockPlaceContext<'_>) -> Option<BlockStateId> {
-        self.lamp.get_state_for_placement(context)
-    }
-
-    fn handle_neighbor_changed(&self, state: BlockStateId, world: &Arc<World>, pos: BlockPos, source: BlockRef, moved_by_piston: bool) {
-        self.lamp.handle_neighbor_changed(state, world, pos, source, moved_by_piston);
-    }
-
-    fn tick(&self, state: BlockStateId, world: &Arc<World>, pos: BlockPos) {
-        self.lamp.tick(state, world, pos);
-    }
-
-    fn get_drops(&self, _state: BlockStateId, _context: &BlockLootContext<'_>) -> Option<Vec<ItemStack>> {
-        Some(vec![ItemStack::new(REGISTRY.items.by_block(self.block))])
-    }
 }
 
 #[cfg(test)]
@@ -118,9 +53,20 @@ mod tests {
         // the block's states work like any other: a state id maps back to the block
         let state = REGISTRY.blocks.get_default_state_id(ore);
         assert!(std::ptr::eq(REGISTRY.blocks.by_state_id(state).unwrap(), ore));
-        // its behaviour is the mod's, and its item places it
+        // its behaviour is Weld's adapter (around diamond ore's), and its item places it
         #[cfg(feature = "test-framework")]
-        assert!(crate::behavior::BLOCK_BEHAVIORS.get_behavior(ore).type_name().contains("RubyOre"));
+        assert!(crate::behavior::BLOCK_BEHAVIORS.get_behavior(ore).type_name().contains("ModBlockBehavior"));
+        // mined like diamond ore: an iron pickaxe is the correct tool, a stone or wooden one isn't
+        let held = |i| steel_registry::item_stack::ItemStack::new(i);
+        use steel_registry::vanilla_items as v;
+        assert!(held(&v::IRON_PICKAXE).is_correct_tool_for_drops(state));
+        assert!(held(&v::DIAMOND_PICKAXE).is_correct_tool_for_drops(state));
+        assert!(!held(&v::STONE_PICKAXE).is_correct_tool_for_drops(state));
+        assert!(!held(&v::WOODEN_PICKAXE).is_correct_tool_for_drops(state));
+        assert!(!held(&v::GOLDEN_PICKAXE).is_correct_tool_for_drops(state));
+        assert!(!held(&v::IRON_SHOVEL).is_correct_tool_for_drops(state));
+        let diamond_ore = REGISTRY.blocks.get_default_state_id(&steel_registry::vanilla_blocks::DIAMOND_ORE);
+        assert_eq!(held(&v::STONE_PICKAXE).get_destroy_speed(state), held(&v::STONE_PICKAXE).get_destroy_speed(diamond_ore));
         let item = REGISTRY.items.by_block(ore);
         #[cfg(feature = "test-framework")]
         assert!(crate::behavior::ITEM_BEHAVIORS.get_behavior(item).type_name().contains("BlockItem"));

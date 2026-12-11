@@ -12,6 +12,7 @@
 
 mod check;
 mod config;
+mod delegate;
 mod edit;
 mod generate;
 mod inject;

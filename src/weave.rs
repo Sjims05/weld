@@ -54,6 +54,8 @@ struct Package {
     dir: PathBuf,
     /// The Rust names of the packages it depends on (normal and dev dependencies).
     deps: Vec<String>,
+    /// Its build script, relative to its folder (`package.build`, or `build.rs` if that exists).
+    build: Option<PathBuf>,
 }
 
 impl Package {
@@ -118,7 +120,12 @@ impl Packages<'_> {
                         .flat_map(|t| t.iter())
                         .map(|(key, v)| v.get("package").and_then(|p| p.as_str()).unwrap_or(key).replace('-', "_"))
                         .collect();
-                    std::rc::Rc::new(Package { name: name.replace('-', "_"), dir: dir.to_path_buf(), deps })
+                    let build = match doc.get("package").and_then(|p| p.get("build")) {
+                        Some(toml::Value::String(b)) => Some(PathBuf::from(b)),
+                        Some(_) => None,
+                        None => self.root.join(dir).join("build.rs").exists().then(|| PathBuf::from("build.rs")),
+                    };
+                    std::rc::Rc::new(Package { name: name.replace('-', "_"), dir: dir.to_path_buf(), deps, build })
                 })
             }
         };
@@ -205,6 +212,18 @@ pub fn weave(upstream: &Path, server: &Server, mods: &[Mod]) -> Result<Woven> {
             let new = types::widen_edits(text, ast, &w.target, rank, &owner).with_context(|| format!("{owner} in {file}"))?;
             edits.entry(file).or_default().extend(new);
         }
+        for (j, d) in m.manifest.delegate.iter().enumerate() {
+            let file = norm(&d.file);
+            if !server.in_core(&file) {
+                bail!("mod `{}`: [[delegate]] of `{}` needs the trait in the core crate (the struct is there)", m.id(), d.trait_name);
+            }
+            let (text, ast) = sources.get(&file)?;
+            let for_path = format!("{}::{}::{}", server.mods_path_from(&file), m.id(), d.for_type);
+            let owner = format!("mod `{}` (delegate `{}` for `{}`)", m.id(), d.trait_name, d.for_type);
+            let new = crate::delegate::edits(text, ast, d, &for_path, rank + 9_000 + j, &owner)
+                .with_context(|| format!("{owner} in {file}"))?;
+            edits.entry(file).or_default().extend(new);
+        }
         for d in &m.manifest.derive {
             let file = norm(&d.file);
             let (text, ast) = sources.get(&file)?;
@@ -288,11 +307,18 @@ fn insert_modules(
             if let Some(other) = taken.insert((package.name.clone(), ins.module.clone()), m.id()) {
                 bail!("mods `{other}` and `{}` both insert module `{}` into `{}`", m.id(), ins.module, ins.krate);
             }
-            let src = package.dir.join("src");
-            let lib = norm(&src.join("lib.rs").to_string_lossy());
+            // The module goes next to the crate's root file: its library's, or its build script's.
+            let root = if ins.build {
+                let Some(script) = &package.build else { bail!("{owner}: `{}` has no build script", ins.krate) };
+                package.dir.join(script)
+            } else {
+                package.dir.join("src").join("lib.rs")
+            };
+            let lib = norm(&root.to_string_lossy());
             if !upstream.join(&lib).exists() {
-                bail!("{owner}: `{}` has no src/lib.rs", ins.krate);
+                bail!("{owner}: `{}` has no {}", ins.krate, root.display());
             }
+            let src = root.parent().expect("a root file is in a folder").to_path_buf();
             let file = src.join(format!("{}.rs", ins.module));
             let (lib_text, lib_ast) = sources.get(&lib)?;
             let declared = lib_ast.items.iter().any(|item| matches!(item, syn::Item::Mod(md) if md.ident == ins.module));
@@ -415,6 +441,8 @@ pub fn encode(x: u16) -> u16 { x }
             fs::write(up.join(dir).join("Cargo.toml"), toml).unwrap();
             fs::write(up.join(dir).join("src/lib.rs"), lib).unwrap();
         }
+        // `low` has a build script, at the default place.
+        fs::write(up.join("low/build.rs"), "fn main() { let code = make(); }\nfn make() -> String { String::new() }\n").unwrap();
         fs::write(up.join("Cargo.toml"), "[workspace]
 members = [\"core\", \"low\"]
 ").unwrap();
@@ -469,6 +497,38 @@ hook = \"low::weld::seen\"
         assert!(lib.ends_with("/// Added by Weld for mod `m0`.
 pub mod weld;
 "), "{lib}");
+        fs::remove_dir_all(&root).unwrap();
+    }
+
+    #[test]
+    fn insert_into_a_build_script_goes_next_to_it() {
+        let manifest = format!(
+            "{}build = true
+[[inject]]
+file = \"low/build.rs\"
+target = \"main\"
+at = \"after\"
+call = \"make\"
+count = 1
+hook = \"crate::weld::change\"
+",
+            INSERT
+        );
+        let (root, server, mods) = fixture("build", &[&manifest]);
+        let woven = weave(&root.join("up"), &server, &mods).unwrap();
+        let file = |p: &str| woven.files.get(Path::new(p)).unwrap_or_else(|| panic!("no {p} in {:?}", woven.files.keys()));
+        assert!(file("low/weld.rs").contains("pub fn seen"));
+        assert!(!woven.files.contains_key(Path::new("low/src/weld.rs")));
+        let script = file("low/build.rs");
+        assert!(script.contains("crate::weld::change(&mut __weld_v)"), "{script}");
+        assert!(script.ends_with("pub mod weld;\n"), "{script}");
+        fs::remove_dir_all(&root).unwrap();
+
+        // a crate without a build script
+        let core = INSERT.replace("crate = \"low\"", "crate = \"core\"") + "build = true\n";
+        let (root, server, mods) = fixture("nobuild", &[&core]);
+        let err = weave(&root.join("up"), &server, &mods).err().unwrap();
+        assert!(format!("{err:#}").contains("has no build script"), "{err:#}");
         fs::remove_dir_all(&root).unwrap();
     }
 

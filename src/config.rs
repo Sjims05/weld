@@ -101,6 +101,8 @@ pub struct Manifest {
     pub derive: Vec<Derive>,
     #[serde(default)]
     pub insert: Vec<Insert>,
+    #[serde(default)]
+    pub delegate: Vec<Delegate>,
     /// SteelMC tests this mod makes fail on purpose (test paths as cargo prints them, or their end),
     /// so `weld <server> check` doesn't count them as broken.
     #[serde(default)]
@@ -213,6 +215,10 @@ pub struct Insert {
     pub module: String,
     /// The module's source, a file in the mod's folder.
     pub source: String,
+    /// Into the crate's build script instead of its library (next to the script, declared in it), for
+    /// code that changes what the build script generates.
+    #[serde(default)]
+    pub build: bool,
 }
 
 /// A new field on a server struct (per-object mod data).
@@ -245,6 +251,29 @@ pub struct Derive {
     pub file: String,
     pub target: String,
     pub traits: Vec<String>,
+}
+
+/// An implementation of a server trait for one of the mod's structs, generated from the trait so it covers
+/// every method: each passes the call on to a field, except the ones the struct implements itself.
+#[derive(Deserialize, Clone)]
+#[serde(deny_unknown_fields)]
+pub struct Delegate {
+    /// The file defining the trait (the impl is added there, so its signatures' names resolve).
+    pub file: String,
+    /// The trait's name, at the top level of `file`.
+    #[serde(rename = "trait")]
+    pub trait_name: String,
+    /// The struct, as a path in the mod (`loot::Adapter`).
+    #[serde(rename = "for")]
+    pub for_type: String,
+    /// The field each call is passed on to (it must implement the trait).
+    pub field: String,
+    /// Methods the struct implements itself, as inherent methods with the trait's signature.
+    #[serde(default)]
+    pub own: Vec<String>,
+    /// Methods left to the trait's default.
+    #[serde(default)]
+    pub skip: Vec<String>,
 }
 
 pub struct Mod {

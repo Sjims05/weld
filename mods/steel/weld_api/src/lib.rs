@@ -11,18 +11,24 @@
 //!         .copy_of("minecraft:diamond_ore")      // start from a vanilla block's settings
 //!         .looks_like("minecraft:redstone_ore")  // what vanilla clients are shown
 //!         .strength(4.0)
+//!         .mined_with(Tool::Pickaxe, Tier::Iron)  // how it's mined (tags, tier, speed)
+//!         .drops(Loot::ore("example_gems:ruby"))  // what it drops (see `loot`)
 //!         .register();
 //!     reg.block_item(ore);
 //!     reg.item("ruby").copy_of("minecraft:diamond").looks_like("minecraft:emerald").register();
-//!     reg.block_tag("minecraft:mineable/pickaxe", ore);
 //!     reg.block_behavior(ore, |block| Box::new(MyOreBehavior { block }));   // optional
 //! }
 //! ```
 //!
-//! Behaviours: a modded block gets SteelMC's `DefaultBlockBehavior` (placed in its default state, nothing
-//! else) unless its mod gives one with `block_behavior`; `copy_of` copies settings, not behaviour. A block item
+//! Behaviours: a modded block behaves as a plain block (SteelMC's `DefaultBlockBehavior`: placed in its
+//! default state, nothing else) unless it asks for `vanilla_behavior()` (that of the block it copies) or its
+//! mod gives one with `block_behavior` (native mods); `copy_of` copies settings, not behaviour. Either way
+//! it's wrapped in Weld's adapter (`adapter`), which decides its drops. A block item
 //! gets vanilla's `BlockItem` (so it can be placed), an item `DefaultItemBehavior`; `item_behavior` replaces
 //! either.
+//!
+//! Drops: only what `.drops(...)` declares (`copy_of` doesn't copy them); a block without it drops nothing,
+//! with a warning at startup.
 //!
 //! Mistakes (an unknown `copy_of`, a name used twice, too many block states, a panic) are collected,
 //! not stopped at one by one: after every mod has run, the server stops with the whole list, each
@@ -42,8 +48,10 @@ use text_components::TextComponent;
 
 pub mod bundle;
 pub mod companion;
+pub mod adapter;
 pub mod content;
 pub mod load;
+pub mod loot;
 pub mod migrate;
 pub mod package;
 pub mod world;
@@ -52,9 +60,11 @@ pub mod world;
 pub use load::{check_names, close_scope, keep_on_disk};
 /// The save tools' hook (see `world`).
 pub use world::run_tool;
+/// The drops' hooks (see `loot`).
+pub use loot::{drop_block_loot, requires_correct_tool};
 
 use crate::behavior::items::BlockItem;
-use crate::behavior::{BlockBehavior, BlockBehaviorRegistry, ItemBehavior, ItemBehaviorRegistry};
+use crate::behavior::{BlockBehavior, BlockBehaviorRegistry, DefaultBlockBehavior, ItemBehavior, ItemBehaviorRegistry};
 
 /// Makes a modded block's behaviour, given the block.
 pub type MakeBlockBehavior = Box<dyn FnOnce(BlockRef) -> Box<dyn BlockBehavior> + Send>;
@@ -138,6 +148,8 @@ pub struct Registered {
     pub vanilla_items: usize,
     /// The modded blocks, in registration order.
     pub blocks: Vec<BlockRef>,
+    /// What each modded block drops, in the same order.
+    pub drops: Vec<loot::Declared>,
     /// The modded items, in registration order.
     pub items: Vec<ItemRef>,
     /// What vanilla clients are shown instead of each modded block and item.
@@ -171,6 +183,8 @@ pub fn registered() -> Option<&'static Registered> {
 /// The modded block info a `ModBlock` points to.
 struct BlockInfo {
     block: BlockRef,
+    /// Its base behaviour is that of `copy_of` (`vanilla_behavior()`).
+    vanilla: bool,
     name: String,
     copy_of: BlockRef,
     looks_like: BlockRef,
@@ -276,7 +290,9 @@ impl<'a> Registrar<'a> {
             copy_of: None,
             looks_like: None,
             changes: Vec::new(),
-            loot: Loot::Copied,
+            loot: None,
+            mined: None,
+            vanilla: false,
         }
     }
 
@@ -335,7 +351,16 @@ impl<'a> Registrar<'a> {
         make: impl FnOnce(BlockRef) -> Box<dyn BlockBehavior> + Send + 'static,
     ) {
         let Some(i) = block.0 else { return };
-        let block = self.infos[i].block;
+        let info = &self.infos[i];
+        let block = info.block;
+        if info.vanilla {
+            self.error(format_args!("block \"{}\" has both vanilla_behavior() and block_behavior: pick one", block.key));
+            return;
+        }
+        if self.block_behaviors.iter().any(|(_, b, _)| std::ptr::eq(*b, block)) {
+            self.error(format_args!("block \"{}\" is given block_behavior twice", block.key));
+            return;
+        }
         self.block_behaviors.push((self.owner, block, Box::new(make)));
     }
 
@@ -412,16 +437,6 @@ impl<'a> Registrar<'a> {
     }
 }
 
-/// What a copied block drops.
-enum Loot {
-    /// The same as the block it copies.
-    Copied,
-    /// A vanilla block's loot table.
-    Like(String),
-    /// Nothing.
-    Nothing,
-}
-
 /// A block being built; see `Registrar::block`.
 #[must_use = "finish the block with .register()"]
 pub struct BlockBuilder<'r, 'a> {
@@ -431,12 +446,14 @@ pub struct BlockBuilder<'r, 'a> {
     copy_of: Option<String>,
     looks_like: Option<String>,
     changes: Vec<Box<dyn FnOnce(&mut BlockConfig)>>,
-    loot: Loot,
+    loot: Option<loot::Loot>,
+    mined: Option<(loot::Tool, loot::Tier)>,
+    vanilla: bool,
 }
 
 impl BlockBuilder<'_, '_> {
-    /// The vanilla block to start from: its settings, shapes, light, sounds, properties (and so its
-    /// states) and drops. Required.
+    /// The vanilla block to start from: its settings, shapes, light, sounds and properties (and so its
+    /// states). Not its drops (`drops`) or how it's mined (`mined_with`). Required.
     pub fn copy_of(mut self, key: &str) -> Self {
         self.copy_of = Some(key.to_owned());
         self
@@ -445,6 +462,15 @@ impl BlockBuilder<'_, '_> {
     /// The vanilla block clients without the mod are shown. Defaults to `copy_of`.
     pub fn looks_like(mut self, key: &str) -> Self {
         self.looks_like = Some(key.to_owned());
+        self
+    }
+
+    /// Behaves as the block it copies: the redstone lamp's lighting, diamond ore's experience, a sapling's
+    /// growth. Not for blocks with a block entity (chests, furnaces): refused until modded blocks can have
+    /// one. Some vanilla classes keep referring to their own block (a copied pumpkin stem grows vanilla
+    /// pumpkins).
+    pub fn vanilla_behavior(mut self) -> Self {
+        self.vanilla = true;
         self
     }
 
@@ -477,9 +503,13 @@ impl BlockBuilder<'_, '_> {
         self.configure(move |c| c.friction = value)
     }
 
-    /// Whether it drops anything only when broken with the right tool.
-    pub fn requires_tool(self, value: bool) -> Self {
-        self.configure(move |c| c.requires_correct_tool_for_drops = value)
+    /// How it's mined: the tool that mines it fast and the tier it needs (`Tier::Wood`: any tool of that
+    /// kind), as vanilla's `mineable/*` and `needs_*_tool` tags. Breaking it with anything else is slow,
+    /// as in vanilla. Whether that drops anything is up to `drops` (the `correct_tool()` condition, which
+    /// every preset includes). Without it, any tool mines it at the same speed and `correct_tool()` holds.
+    pub fn mined_with(mut self, tool: loot::Tool, tier: loot::Tier) -> Self {
+        self.mined = Some((tool, tier));
+        self
     }
 
     /// Its sounds (one of `steel_registry::sound_types`).
@@ -487,15 +517,10 @@ impl BlockBuilder<'_, '_> {
         self.configure(move |c| c.sound_type = sound)
     }
 
-    /// Drops what a vanilla block drops (e.g. "minecraft:stone").
-    pub fn drops_like(mut self, key: &str) -> Self {
-        self.loot = Loot::Like(key.to_owned());
-        self
-    }
-
-    /// Drops nothing.
-    pub fn drops_nothing(mut self) -> Self {
-        self.loot = Loot::Nothing;
+    /// What it drops: a preset (`Loot::itself()`, `Loot::ore(..)`, ...) or one spelled out (`Loot::new()`).
+    /// The one place a block's drops are decided.
+    pub fn drops(mut self, loot: loot::Loot) -> Self {
+        self.loot = Some(loot);
         self
     }
 
@@ -528,6 +553,12 @@ impl BlockBuilder<'_, '_> {
             reg.error(format_args!("block \"{key}\" is registered twice"));
             return ModBlock(None);
         }
+        if self.vanilla && reg.registry.block_entity_types.has_block_entity(source) {
+            reg.error(format_args!(
+                "block \"{key}\": vanilla_behavior() of \"{copy_key}\" needs a block entity, which modded blocks can't have yet"
+            ));
+            return ModBlock(None);
+        }
         let states = u32::from(source.state_count());
         let used = u32::from(reg.registry.blocks.next_state_id);
         if used + states > MAX_STATES {
@@ -537,24 +568,33 @@ impl BlockBuilder<'_, '_> {
             ));
             return ModBlock(None);
         }
-        let loot = match self.loot {
-            // `None` would mean "minecraft:blocks/<our name>", which doesn't exist: point at the source's.
-            Loot::Copied => Some(source.config.loot_table.cloned().unwrap_or_else(|| default_loot(source))),
-            Loot::Like(k) => match reg.vanilla_block_named(&k, &format!("block \"{key}\": drops_like")) {
-                Some(b) => Some(b.config.loot_table.cloned().unwrap_or_else(|| default_loot(b))),
-                None => return ModBlock(None),
-            },
-            Loot::Nothing => Some(Identifier::new(reg.owner, "blocks/none")),
-        };
+        // The drops are `self.loot`, evaluated by the block's behaviour; the loot table key only names the
+        // random sequence they draw from (no such table exists, so nothing else can drop by it).
+        let table = Identifier::new(reg.owner, format!("blocks/{}", self.name));
         let mut config = copy_config(&source.config);
-        config.loot_table = loot.map(|l| &*Box::leak(Box::new(l)));
+        config.loot_table = Some(Box::leak(Box::new(table.clone())));
+        config.requires_correct_tool_for_drops = self.mined.is_some();
         for change in self.changes {
             change(&mut config);
         }
         let display = self.display.unwrap_or_else(|| title_case(&self.name));
         let block: BlockRef = Box::leak(Box::new(copy_block(source, key.clone(), config)));
         reg.registry.blocks.register(block);
+        if let Some((tool, tier)) = self.mined {
+            let tags = [tool.mineable_tag()].into_iter().chain(tier.needs_tag()).chain(tier.incorrect_tags().iter().copied());
+            for tag in tags {
+                let tag: Identifier = tag.parse().expect("vanilla tag names parse");
+                if !reg.registry.blocks.tag_keys().any(|k| *k == tag) {
+                    continue;
+                }
+                reg.registry.blocks.modify_tag(&tag, |mut keys| {
+                    keys.push(block.key.clone());
+                    keys
+                });
+            }
+        }
         reg.out.blocks.push(block);
+        reg.out.drops.push(loot::Declared::new(self.loot, table, reg.owner));
         reg.out.look_alikes.push(LookAlike { kind: Kind::Block, modded: key.clone(), vanilla: looks_like.key.clone() });
         reg.out.client.push(ClientEntry {
             kind: Kind::Block,
@@ -564,14 +604,9 @@ impl BlockBuilder<'_, '_> {
             name: display.clone(),
             block_item: false,
         });
-        reg.infos.push(BlockInfo { block, name: display, copy_of: source, looks_like });
+        reg.infos.push(BlockInfo { block, vanilla: self.vanilla, name: display, copy_of: source, looks_like });
         ModBlock(Some(reg.infos.len() - 1))
     }
-}
-
-/// A vanilla block's own loot table key, when its config doesn't name one.
-fn default_loot(block: BlockRef) -> Identifier {
-    Identifier::vanilla(format!("blocks/{}", block.key.path))
 }
 
 /// An item being built; see `Registrar::item`.
@@ -739,13 +774,35 @@ fn register_all(registry: &mut Registry) {
     }
     let woven: Vec<&str> = super::VERSIONS.iter().map(|(id, _)| *id).collect();
     package::load_dir(&mut reg, std::path::Path::new(package::MODS_DIR), &woven);
+    loot::check_declared(&mut reg);
     if !reg.errors.is_empty() {
         let list = reg.errors.iter().map(|e| format!("\n  - {e}")).collect::<String>();
         panic!("Weld: registration failed:{list}");
     }
-    *lock(&PENDING_BLOCK_BEHAVIORS) = std::mem::take(&mut reg.block_behaviors);
+    *lock(&PENDING_BLOCK_BEHAVIORS) = block_behaviors_with_adapter(&mut reg);
     *lock(&PENDING_ITEM_BEHAVIORS) = std::mem::take(&mut reg.item_behaviors);
     let _ = REGISTERED.set(reg.out);
+}
+
+/// Every modded block's behaviour: its base (the mod's own, `vanilla_behavior()`, or a plain block),
+/// wrapped in the adapter.
+fn block_behaviors_with_adapter(reg: &mut Registrar<'_>) -> Vec<(&'static str, BlockRef, MakeBlockBehavior)> {
+    let mut own = std::mem::take(&mut reg.block_behaviors);
+    let mut out: Vec<(&'static str, BlockRef, MakeBlockBehavior)> = Vec::new();
+    for (i, info) in reg.infos.iter().enumerate() {
+        let (block, source, vanilla) = (info.block, info.copy_of, info.vanilla);
+        let owner = reg.out.drops[i].owner;
+        let base: MakeBlockBehavior = match own.iter().position(|(_, b, _)| std::ptr::eq(*b, block)) {
+            Some(at) => own.swap_remove(at).2,
+            None if vanilla => Box::new(move |block| {
+                crate::behavior::block_behaviors::weld_vanilla_behavior(source, block)
+                    .unwrap_or_else(|| Box::new(DefaultBlockBehavior::new(block)))
+            }),
+            None => Box::new(|block| Box::new(DefaultBlockBehavior::new(block))),
+        };
+        out.push((owner, block, Box::new(move |block| Box::new(adapter::ModBlockBehavior::new(base(block))))));
+    }
+    out
 }
 
 fn lock<T>(m: &Mutex<T>) -> std::sync::MutexGuard<'_, T> {
@@ -879,15 +936,22 @@ mod tests {
         let vanilla_states = registry.blocks.next_state_id;
         let mut reg = super::Registrar::new(&mut registry);
         reg.owner = "t";
-        let ore = reg.block("ruby_ore").copy_of("minecraft:diamond_ore").looks_like("minecraft:redstone_ore").strength(4.0).register();
+        let ore = reg
+            .block("ruby_ore")
+            .copy_of("minecraft:diamond_ore")
+            .looks_like("minecraft:redstone_ore")
+            .strength(4.0)
+            .mined_with(super::loot::Tool::Pickaxe, super::loot::Tier::Iron)
+            .register();
         let item = reg.block_item(ore);
-        reg.block_tag("minecraft:mineable/pickaxe", ore);
         assert!(reg.errors.is_empty(), "{:?}", reg.errors);
         let out = std::mem::take(&mut reg.out);
         let block = out.blocks[0];
         assert_eq!(block.key.to_string(), "t:ruby_ore");
         assert_eq!(block.config.destroy_time, 4.0);
-        assert_eq!(block.config.loot_table.map(ToString::to_string).as_deref(), Some("minecraft:blocks/diamond_ore"));
+        // its drops are its own (`.drops`), drawing from its own random sequence, not diamond ore's table
+        assert_eq!(block.config.loot_table.map(ToString::to_string).as_deref(), Some("t:blocks/ruby_ore"));
+        assert!(block.config.requires_correct_tool_for_drops, "mined_with sets the tool rule");
         assert_eq!(registry.blocks.get_base_state_id(block).0, vanilla_states, "first modded state follows vanilla");
         let item = item.get().expect("item registered");
         assert_eq!(registry.items.by_block(block).key, item.key);
@@ -897,8 +961,45 @@ mod tests {
             "drawn as the look-alike's item"
         );
         assert_eq!(out.look_alikes[0].vanilla.to_string(), "minecraft:redstone_ore");
-        let pickaxe: steel_utils::Identifier = "minecraft:mineable/pickaxe".parse().unwrap();
-        assert!(steel_registry::TaggedRegistryExt::is_in_tag(&registry.blocks, block, &pickaxe));
+        for tag in ["minecraft:mineable/pickaxe", "minecraft:needs_iron_tool", "minecraft:incorrect_for_stone_tool", "minecraft:incorrect_for_wooden_tool"] {
+            let tag: steel_utils::Identifier = tag.parse().unwrap();
+            assert!(steel_registry::TaggedRegistryExt::is_in_tag(&registry.blocks, block, &tag), "{tag}");
+        }
+    }
+
+    #[test]
+    fn without_mined_with_any_tool_is_correct() {
+        let mut registry = Registry::new_vanilla();
+        let mut reg = super::Registrar::new(&mut registry);
+        reg.owner = "t";
+        let _ = reg.block("soft_ore").copy_of("minecraft:diamond_ore").register();
+        assert!(!reg.out.blocks[0].config.requires_correct_tool_for_drops, "not copied from diamond ore");
+    }
+
+    #[test]
+    fn drop_and_behaviour_mistakes_are_errors() {
+        use super::loot::Loot;
+        let mut registry = Registry::new_vanilla();
+        let mut reg = super::Registrar::new(&mut registry);
+        reg.owner = "t";
+        let _ = reg.block("chest").copy_of("minecraft:chest").vanilla_behavior().register();
+        let both = reg.block("lamp").copy_of("minecraft:redstone_lamp").vanilla_behavior().drops(Loot::nothing()).register();
+        reg.block_behavior(both, |b| Box::new(crate::behavior::DefaultBlockBehavior::new(b)));
+        let _ = reg.block("gem_ore").copy_of("minecraft:stone").drops(Loot::ore("t:no_gem")).register();
+        let _ = reg.block("door").copy_of("minecraft:oak_door").drops(Loot::like("t:not_vanilla")).register();
+        super::loot::check_declared(&mut reg);
+        let expected = [
+            "vanilla_behavior() of \"minecraft:chest\" needs a block entity",
+            "\"t:lamp\" has both vanilla_behavior() and block_behavior",
+            "\"t:gem_ore\" drops \"t:no_gem\", which is not an item",
+            "\"t:gem_ore\" drops itself but has no item",
+            "Loot::like \"t:not_vanilla\" is not a vanilla block",
+            "\"t:door\" drops itself but has no item",
+        ];
+        assert_eq!(reg.errors.len(), expected.len(), "{:#?}", reg.errors);
+        for (e, want) in reg.errors.iter().zip(expected) {
+            assert!(e.contains(want), "{e:?} should contain {want:?}");
+        }
     }
 
     #[test]
