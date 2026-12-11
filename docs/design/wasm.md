@@ -604,7 +604,10 @@ of the mod. (Confirmed in the spike.)
 
 **When a mod fails** (`weld_api` config, `on_mod_failure`; Sjims, 2026-12-11):
 
-- `"disable"` (default): **the whole mod** is switched off for the rest of the run, with an error in the log naming
+- **Default `"stop"`, and messages in game (Sjims, 2026-12-11, later the same day):** see the decision log; with
+  `"stop"` everyone online gets a chat line before the stop, with `"disable"` ops do (and ops who join later).
+  Woven mods keep `panic = "abort"`: a panic there stops the server at once.
+- `"disable"`: **the whole mod** is switched off for the rest of the run, with an error in the log naming
   it. Not one hook: a mod half-working is harder to understand than a mod switched off.
 - `"stop"`: the server saves everything and shuts down cleanly through its normal shutdown, with the error. Not a
   panic: the step 3 review showed a panic in a worker loses unsaved data. The failure happens on a tick worker or
@@ -916,4 +919,7 @@ folding in (a `0.1.0` mod against a `0.1.1` host, see the 6a table).
 | 2026-12-11 | Step 6 builds `drops`, `used` and world reads; reacting hooks and world writes move to step 7 (Sjims) | everything built gets a real user; events need the same write queue |
 | 2026-12-11 | In a spelled-out `Loot`, the block's own item is `.this_block()` (6c) | Rust can't have the preset `Loot::itself()` and a method `.itself()` on one type |
 | 2026-12-11 | `vanilla_behavior` generated in SteelMC's build script; the adapter by `[[delegate]]` (6c) | the generated assignments only exist at build time; a general delegate feature keeps the adapter complete as SteelMC adds methods |
+| 2026-12-11 | Block hooks are closures (or named functions) on the block builder: `.on_used(..)`, `.on_drops(..)` (Sjims, 6c) | one place per block; less code for small hooks; a named function keeps big ones tidy; the same source works in WASM (closures kept in the mod, called by number) |
+| 2026-12-11 | Woven mods keep SteelMC's `panic = "abort"`: a panic in a woven mod stops the server, without saving (Sjims) | a woven mod is part of the server you built; players wouldn't want the server without it |
+| 2026-12-11 | `on_mod_failure` defaults to `"stop"` (was `"disable"`); everyone online is told before the clean stop; with `"disable"`, ops are told in chat, and ops who join later too (Sjims) | a server with a mod missing halfway confuses players; the next start runs the mod again, so the admin notices |
 | 2026-12-11 | Explosions reduce every declared drop unless `.explosion_proof()` (kept, 6c) | vanilla's own tables only skip it where an explosion can't happen (the shears branch) |

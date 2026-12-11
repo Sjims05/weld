@@ -75,14 +75,34 @@ hook = "crate::weld::add_vanilla_behavior"
 
 # The adapter every modded block gets (src/adapter.rs): every `BlockBehavior` method passes the call on to
 # the block's base behaviour, generated from the trait so methods SteelMC adds later are covered too.
-# `get_drops` (the declared drops) and `spawn_after_break` (no experience after the wrong tool) are Weld's; `type_name` keeps the default, so tests see the adapter.
+# `get_drops` (the declared drops, or `on_drops`), `use_item_on` (`on_used`) and `spawn_after_break` (no
+# experience after the wrong tool) are Weld's; `type_name` keeps the default, so tests see the adapter.
 [[delegate]]
 file = "steel-core/src/behavior/block/mod.rs"
 trait = "BlockBehavior"
 for = "adapter::ModBlockBehavior"
 field = "base"
-own = ["get_drops", "spawn_after_break"]
+own = ["get_drops", "spawn_after_break", "use_item_on"]
 skip = ["type_name"]
+
+# A mod that fails while the server runs (`on_mod_failure`, design wasm.md §6): the hooks get the running
+# server, to message the players and stop it cleanly; ops who join later hear about a switched-off mod.
+[[insert]]
+crate = "steel"
+module = "weld"
+source = "insert/steel.rs"
+
+[[inject]]
+file = "steel/src/lib.rs"
+target = "SteelServer::start"
+at = "head"
+hook = "crate::weld::capture_server"
+
+[[inject]]
+file = "steel-core/src/server/broadcasting.rs"
+target = "Server::broadcast_player_join_message"
+at = "head"
+hook = "player_joined"
 
 # Declared drops (design, wasm.md §4a): SteelMC skips a block's loot when it's mined without the correct
 # tool; a modded block's drops decide that themselves (the `correct_tool()` condition), so for those the

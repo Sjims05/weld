@@ -760,6 +760,11 @@ pub fn drop_block_loot(
     None
 }
 
+/// Whether a player mined the block being broken (clears the mark; `drops` does this itself).
+pub(crate) fn take_player_mined() -> bool {
+    PLAYER_MINED.with(|m| m.replace(false))
+}
+
 /// Whether the block being broken was mined with the wrong tool (clears the mark).
 pub(crate) fn take_wrong_tool() -> bool {
     WRONG_TOOL.with(|w| w.replace(false))

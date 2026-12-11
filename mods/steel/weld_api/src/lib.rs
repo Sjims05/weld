@@ -50,6 +50,7 @@ pub mod bundle;
 pub mod companion;
 pub mod adapter;
 pub mod content;
+pub mod hooks;
 pub mod load;
 pub mod loot;
 pub mod migrate;
@@ -60,6 +61,8 @@ pub mod world;
 pub use load::{check_names, close_scope, keep_on_disk};
 /// The save tools' hook (see `world`).
 pub use world::run_tool;
+/// The join reminder about switched-off mods (see `hooks`).
+pub use hooks::player_joined;
 /// The drops' hooks (see `loot`).
 pub use loot::{drop_block_loot, requires_correct_tool};
 
@@ -185,6 +188,8 @@ struct BlockInfo {
     block: BlockRef,
     /// Its base behaviour is that of `copy_of` (`vanilla_behavior()`).
     vanilla: bool,
+    /// Its hooks (`on_used`, `on_drops`).
+    hooks: hooks::BlockHooks,
     name: String,
     copy_of: BlockRef,
     looks_like: BlockRef,
@@ -293,6 +298,8 @@ impl<'a> Registrar<'a> {
             loot: None,
             mined: None,
             vanilla: false,
+            used: None,
+            on_drops: None,
         }
     }
 
@@ -449,6 +456,8 @@ pub struct BlockBuilder<'r, 'a> {
     loot: Option<loot::Loot>,
     mined: Option<(loot::Tool, loot::Tier)>,
     vanilla: bool,
+    used: Option<hooks::UsedHook>,
+    on_drops: Option<hooks::DropsHook>,
 }
 
 impl BlockBuilder<'_, '_> {
@@ -471,6 +480,20 @@ impl BlockBuilder<'_, '_> {
     /// pumpkins).
     pub fn vanilla_behavior(mut self) -> Self {
         self.vanilla = true;
+        self
+    }
+
+    /// Runs when a player right-clicks it (once per hand): `Used::Handled` ends it there, `Used::Pass` lets
+    /// the base behaviour (and the held item's use) run. See `hooks`.
+    pub fn on_used(mut self, hook: impl Fn(&hooks::UseContext<'_>) -> hooks::Used + Send + Sync + 'static) -> Self {
+        self.used = Some(std::sync::Arc::new(hook));
+        self
+    }
+
+    /// Decides its drops in code, the rare case `.drops(Loot)` can't express: `Drops::Default` gives the
+    /// declared drops, `Drops::items(..)` others. See `hooks`.
+    pub fn on_drops(mut self, hook: impl Fn(&hooks::DropsContext<'_>) -> hooks::Drops + Send + Sync + 'static) -> Self {
+        self.on_drops = Some(std::sync::Arc::new(hook));
         self
     }
 
@@ -604,7 +627,8 @@ impl BlockBuilder<'_, '_> {
             name: display.clone(),
             block_item: false,
         });
-        reg.infos.push(BlockInfo { block, vanilla: self.vanilla, name: display, copy_of: source, looks_like });
+        let hooks = hooks::BlockHooks { owner: hooks::ModRef::of(reg.owner), used: self.used, drops: self.on_drops };
+        reg.infos.push(BlockInfo { block, vanilla: self.vanilla, hooks, name: display, copy_of: source, looks_like });
         ModBlock(Some(reg.infos.len() - 1))
     }
 }
@@ -790,7 +814,7 @@ fn block_behaviors_with_adapter(reg: &mut Registrar<'_>) -> Vec<(&'static str, B
     let mut own = std::mem::take(&mut reg.block_behaviors);
     let mut out: Vec<(&'static str, BlockRef, MakeBlockBehavior)> = Vec::new();
     for (i, info) in reg.infos.iter().enumerate() {
-        let (block, source, vanilla) = (info.block, info.copy_of, info.vanilla);
+        let (block, source, vanilla, hooks) = (info.block, info.copy_of, info.vanilla, info.hooks.clone());
         let owner = reg.out.drops[i].owner;
         let base: MakeBlockBehavior = match own.iter().position(|(_, b, _)| std::ptr::eq(*b, block)) {
             Some(at) => own.swap_remove(at).2,
@@ -800,7 +824,7 @@ fn block_behaviors_with_adapter(reg: &mut Registrar<'_>) -> Vec<(&'static str, B
             }),
             None => Box::new(|block| Box::new(DefaultBlockBehavior::new(block))),
         };
-        out.push((owner, block, Box::new(move |block| Box::new(adapter::ModBlockBehavior::new(base(block))))));
+        out.push((owner, block, Box::new(move |block| Box::new(adapter::ModBlockBehavior::new(base(block), hooks)))));
     }
     out
 }

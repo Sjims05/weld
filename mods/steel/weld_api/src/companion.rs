@@ -41,6 +41,9 @@ pub struct Settings {
     pub require_companion: bool,
     pub install_message: String,
     pub install_link: String,
+    /// What happens when a mod fails while the server runs (see `hooks`).
+    #[serde(default)]
+    pub on_mod_failure: super::hooks::OnFailure,
 }
 
 pub fn settings() -> &'static Settings {
@@ -225,7 +228,7 @@ mod tests {
 
     #[test]
     fn the_install_message_names_the_link() {
-        let s = Settings { require_companion: true, install_message: "Get it at {link}".into(), install_link: "https://x".into() };
+        let s = Settings { require_companion: true, install_message: "Get it at {link}".into(), install_link: "https://x".into(), on_mod_failure: super::super::hooks::OnFailure::Stop };
         assert_eq!(install_message(&s), "Get it at https://x");
     }
 }

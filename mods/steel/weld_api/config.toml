@@ -6,3 +6,10 @@ require_companion = true
 # What a player without Weld Client is told. {link} becomes the link below.
 install_message = "This server needs Weld Client, a mod for Minecraft (Fabric) that shows its blocks and items. Install it from {link}"
 install_link = "https://github.com/weld-mc/weld-client"
+
+# When a WebAssembly mod fails while the server runs (a crash in its code, or it runs too long):
+# "stop": everyone online is told, the world is saved and the server shuts down cleanly (the default: a
+#         server with a mod missing halfway confuses players). The next start runs the mod again.
+# "disable": only that mod is switched off until the server restarts; ops are told in chat.
+# (A crash in a woven mod, compiled into the server, stops the server at once, without saving.)
+on_mod_failure = "stop"
