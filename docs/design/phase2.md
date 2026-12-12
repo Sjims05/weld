@@ -1038,7 +1038,8 @@ on. Steps 1–3 don't change; they're server-side and needed either way.
      moved to the bottom so resource packs can retexture modded content (tested with a player pack; SteelMC can't
      send server packs yet). Sjims tested it in game.
 6. **WebAssembly mods**, designed in [wasm.md](wasm.md) (draft 2026-12-11), together with Weld's own behaviour
-   API. (later.md, decided 2026-12-10: the normal way to write a mod): first a spike, one WASM mod
+   API. ✅ 6a spike, ✅ 6b loading, ✅ 6c behaviours for woven mods; 6d hooks over WebAssembly next, then 6e the
+   ruby mod in both forms (wasm.md "Build order"). (later.md, decided 2026-12-10: the normal way to write a mod): first a spike, one WASM mod
    that registers a block and reacts to it being used, measuring the call cost; then Weld's own behaviour API
    (replacing the SteelMC types `block_behavior` and `configure` hand out today) and the WASM mode itself.
 7. Events (step 2), with "before" and "after" kinds; also the reacting block hooks and world writes moved here from
@@ -1048,8 +1049,10 @@ on. Steps 1–3 don't change; they're server-side and needed either way.
    physics) is written. First data-driven (the server describes blocks, models and screens; the companion draws
    them), then the goal: **Rust compiled to WebAssembly, run inside the companion** (one language for both sides,
    sandboxed on the client).
-9. Optional, for servers that allow plain clients: translation stage 1 (section 2) with the canary mod and the
-   debug decoder, Polymer-style block textures, and vanilla GUI and HUD tricks.
+9. ~~Optional, for servers that allow plain clients: translation stage 1~~ moved out of Phase 2 (2026-12-11, Sjims's
+   re-plan) to the later "developer and player experience" phase, still optional: translation stage 1 (section 2)
+   with the canary mod and the debug decoder, Polymer-style block textures, and vanilla GUI and HUD tricks. Phase 2
+   ends after step 8.
 
 Also planned, outside the numbered steps: dimensions and biomes through `Registrar` (they're synced to clients at
 join, so they need no client code); a movement-settings check in `Registrar` (friction, speed and jump factors and

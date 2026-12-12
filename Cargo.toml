@@ -1,6 +1,6 @@
 [package]
 name = "weld"
-version = "0.2.0"
+version = "0.2.1"
 edition = "2024"
 description = "Weld: a build-time mod loader that weaves mods into untouched Rust Minecraft server source trees (SteelMC, Pumpkin)."
 license = "MIT OR Apache-2.0"
