@@ -216,8 +216,14 @@ const WELD_MOD: &str = r#"
 pub mod weld_mod {
     pub use super::weld_api::{BlockBuilder, ItemBuilder, ModBlock, ModItem, Registrar};
 
+    /// Declared drops: the same file the `weld-mod` crate includes (`weld_api/src/loot_model.rs`).
+    pub mod loot {
+        pub use super::super::weld_api::loot::model::*;
+    }
+
     /// The names a mod uses.
     pub mod prelude {
+        pub use super::loot::{Loot, Tier, Tool};
         pub use super::{BlockBuilder, ItemBuilder, ModBlock, ModItem, Registrar};
     }
 

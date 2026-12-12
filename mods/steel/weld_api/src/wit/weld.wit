@@ -3,11 +3,57 @@
 // Versions (wasm.md §1): additions go in a patch version while on 0.1 (a mod built for 0.1.0 runs on a
 // 0.1.1 server); the server reads a mod's version from its imports. Builders and contexts are resources,
 // not records, so they can grow without breaking older mods.
-package weld:api@0.1.0;
+package weld:api@0.1.1;
+
+/// Declared drops (`loot_model.rs`): a mod's `Loot` as a flat list of nodes. Children come before their
+/// parent, the root is last, and a node only points back (the server refuses a list that doesn't). Added in
+/// 0.1.1.
+interface loot {
+    enum tier { wood, stone, iron, diamond, netherite }
+    enum tool { pickaxe, axe, shovel, hoe }
+
+    variant count { fixed(s32), range(tuple<s32, s32>) }
+    variant bonus { none, ore, uniform(s32) }
+
+    /// An item; `none` is the block itself.
+    record item-drop { item: option<string>, count: count, bonus: bonus }
+    /// `when` arms (condition node, loot node), first match wins, then `otherwise`.
+    record branches { arms: list<tuple<u32, u32>>, otherwise: option<u32> }
+    /// A `Loot`: its rules in order.
+    record loot-body { rules: list<u32>, explosion-proof: bool }
+    record chance-by-level { enchantment: string, chances: list<f32>, then: u32 }
+    record enchantment-levels { id: string, min: s32, max: s32 }
+
+    variant loot-node {
+        loot(loot-body),
+        // rules
+        branches(branches),
+        item(item-drop),
+        chance(tuple<f32, u32>),
+        chance-by-level(chance-by-level),
+        pick(list<tuple<string, u32>>),
+        like(string),
+        nested(u32),
+        // conditions
+        correct-tool,
+        silk-touch,
+        shears,
+        enchantment(enchantment-levels),
+        tool(string),
+        tool-tag(string),
+        tool-tier(tier),
+        random-chance(f32),
+        all(list<u32>),
+        any(list<u32>),
+        not(u32),
+    }
+}
 
 /// Registering blocks and items, in the registration window (the same as a woven mod's `Registrar`).
 /// Handles (`u32`) are this mod's own blocks and items, numbered as registered.
 interface registrar {
+    use loot.{loot-node, tool, tier};
+
     /// A block being built; finish with `register`.
     resource block-builder {
         /// `<mod id>:<name>`.
@@ -23,8 +69,14 @@ interface registrar {
         hardness: func(value: f32);
         blast-resistance: func(value: f32);
         friction: func(value: f32);
+        /// Which tool, of which tier, it needs to drop anything (0.1.1).
+        mined-with: func(tool: tool, tier: tier);
+        /// Its base behaviour is the copied block's own (0.1.1).
+        vanilla-behavior: func();
+        /// What it drops (0.1.1).
+        drops: func(loot: list<loot-node>);
+        /// 0.1.0's, kept so packages built for it still run; `weld-mod` uses the three above instead.
         requires-tool: func(value: bool);
-        /// Drops what a vanilla block drops.
         drops-like: func(key: string);
         drops-nothing: func();
         /// Adds the block; mistakes are reported when registration ends.

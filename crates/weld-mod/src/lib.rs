@@ -31,10 +31,16 @@ pub mod bindings {
     });
 }
 
-use bindings::weld::api::{log as host_log, registrar as host};
+use bindings::weld::api::{log as host_log, loot as wire, registrar as host};
 
-/// The names a mod uses.
+/// Declared drops: `Loot`, its conditions (`correct_tool()`, `silk_touch()`, ...), `Tier` and `Tool`. The
+/// same file the server compiles for woven mods, so both forms build the same `Loot`.
+#[path = "../../../mods/steel/weld_api/src/loot_model.rs"]
+pub mod loot;
+
+/// The names a mod uses (the conditions are in `loot`: `use weld_mod::loot::*;`).
 pub mod prelude {
+    pub use super::loot::{Loot, Tier, Tool};
     pub use super::{BlockBuilder, ItemBuilder, ModBlock, ModItem, Registrar};
 }
 
@@ -143,24 +149,84 @@ impl BlockBuilder {
         self.inner.friction(value);
         self
     }
-    /// Whether it drops anything only when broken with the right tool.
-    pub fn requires_tool(self, value: bool) -> Self {
-        self.inner.requires_tool(value);
+    /// The tool and tier it needs: slower to mine with anything less, and `correct_tool()` in its drops
+    /// holds only with it (all the presets use it).
+    pub fn mined_with(self, tool: loot::Tool, tier: loot::Tier) -> Self {
+        self.inner.mined_with(wire_tool(tool), wire_tier(tier));
         self
     }
-    /// Drops what a vanilla block drops.
-    pub fn drops_like(self, key: &str) -> Self {
-        self.inner.drops_like(key);
+    /// Its base behaviour is the copied block's own (a lamp lights from redstone). Some blocks act only
+    /// partly as vanilla then; the server's log names them.
+    pub fn vanilla_behavior(self) -> Self {
+        self.inner.vanilla_behavior();
         self
     }
-    /// Drops nothing.
-    pub fn drops_nothing(self) -> Self {
-        self.inner.drops_nothing();
+    /// What it drops (see `loot`).
+    pub fn drops(self, loot: loot::Loot) -> Self {
+        let nodes: Vec<_> = loot.to_nodes().into_iter().map(wire_node).collect();
+        self.inner.drops(&nodes);
         self
     }
     /// Adds the block. On a mistake the error is reported once registration ends.
     pub fn register(self) -> ModBlock {
         ModBlock(self.inner.register())
+    }
+}
+
+const fn wire_tier(t: loot::Tier) -> wire::Tier {
+    match t {
+        loot::Tier::Wood => wire::Tier::Wood,
+        loot::Tier::Stone => wire::Tier::Stone,
+        loot::Tier::Iron => wire::Tier::Iron,
+        loot::Tier::Diamond => wire::Tier::Diamond,
+        loot::Tier::Netherite => wire::Tier::Netherite,
+    }
+}
+
+const fn wire_tool(t: loot::Tool) -> wire::Tool {
+    match t {
+        loot::Tool::Pickaxe => wire::Tool::Pickaxe,
+        loot::Tool::Axe => wire::Tool::Axe,
+        loot::Tool::Shovel => wire::Tool::Shovel,
+        loot::Tool::Hoe => wire::Tool::Hoe,
+    }
+}
+
+/// A model node as the interface's (the server turns it back: `weld_api/src/package.rs`, `wire`).
+fn wire_node(n: loot::Node) -> wire::LootNode {
+    use loot::{Count, Node, NodeBonus};
+    use wire::LootNode as W;
+    match n {
+        Node::Loot { rules, explosion_proof } => W::Loot(wire::LootBody { rules, explosion_proof }),
+        Node::Branches { arms, otherwise } => W::Branches(wire::Branches { arms, otherwise }),
+        Node::Item { item, count, bonus } => W::Item(wire::ItemDrop {
+            item,
+            count: match count {
+                Count::Fixed(n) => wire::Count::Fixed(n),
+                Count::Range(a, b) => wire::Count::Range((a, b)),
+            },
+            bonus: match bonus {
+                NodeBonus::None => wire::Bonus::None,
+                NodeBonus::Ore => wire::Bonus::Ore,
+                NodeBonus::Uniform(m) => wire::Bonus::Uniform(m),
+            },
+        }),
+        Node::Chance(p, l) => W::Chance((p, l)),
+        Node::ChanceByLevel(enchantment, chances, then) => W::ChanceByLevel(wire::ChanceByLevel { enchantment, chances, then }),
+        Node::Pick(list) => W::Pick(list),
+        Node::Like(b) => W::Like(b),
+        Node::Nested(l) => W::Nested(l),
+        Node::CorrectTool => W::CorrectTool,
+        Node::SilkTouch => W::SilkTouch,
+        Node::Shears => W::Shears,
+        Node::Enchantment(id, min, max) => W::Enchantment(wire::EnchantmentLevels { id, min, max }),
+        Node::Tool(i) => W::Tool(i),
+        Node::ToolTag(t) => W::ToolTag(t),
+        Node::ToolTier(t) => W::ToolTier(wire_tier(t)),
+        Node::RandomChance(p) => W::RandomChance(p),
+        Node::All(list) => W::All(list),
+        Node::Any(list) => W::Any(list),
+        Node::Not(c) => W::Not(c),
     }
 }
 

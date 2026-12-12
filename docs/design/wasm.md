@@ -753,6 +753,15 @@ The test for the whole step: `example_gems` rewritten on `weld-mod` only.
     aren't. Registering a copy of one with `vanilla_behavior()` logs a warning with the reason.
 - **6d Hooks over WASM:** hook exports looked up by name, traps and the first-trap rule, deadlines and
   epochs, the stubbed waiting, `on_mod_failure`.
+  **Part 1 built (2026-12-12): `weld:api@0.1.1`** adds a `loot` interface and `mined-with`, `vanilla-behavior`,
+  `drops` on `block-builder` (0.1.0's `requires-tool`, `drops-like`, `drops-nothing` stay in the WIT for old
+  packages, but left `weld-mod`'s Rust API, which now matches the woven one). The `Loot` model moved to
+  `weld_api/src/loot_model.rs`, one file compiled by both forms (`weld_api` as `loot::model`, `weld-mod` by
+  path), so a mod builds the same `Loot` either way. WIT has no recursive types, so a `Loot` travels as a flat
+  list of nodes, children first and the root last; the server refuses a node that points forward or is used
+  twice. Tests: every kind of `Loot` survives the trip, broken lists are refused, `hello_wasm`'s drops arrive
+  equal to the same `Loot` built natively, and a package built for 0.1.0 (kept in `tests/packages/old/`) still
+  loads. Hook registration (`on-used`, `on-drops`) comes with the calls in part 3.
 - **6e The ruby mod** on `weld-mod`, both forms (no drop code left: declared `Loot`), a small
   test mod with a `drops` hook and a `used` hook, Flint parity, in-game check with Weld Client.
 

@@ -217,6 +217,12 @@ fn test(server: &Server, upstream: &Path, work: &Path, mods: &[Mod]) -> Result<(
             let built = package::build(dir)?;
             fs::copy(&built, packages_dir.join(built.file_name().unwrap()))?;
         }
+        // Packages built for older weld_api versions, kept to test that they still load.
+        for old in fs::read_dir(sources.join("old")).map(|d| d.filter_map(|e| e.ok()).map(|e| e.path()).collect::<Vec<_>>()).unwrap_or_default() {
+            if old.extension().is_some_and(|e| e == "weld") {
+                fs::copy(&old, packages_dir.join(old.file_name().unwrap()))?;
+            }
+        }
     }
 
     println!("weld: unit tests of the mods (cargo test -p {package} --lib mods::)");

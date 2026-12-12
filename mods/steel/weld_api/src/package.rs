@@ -40,7 +40,7 @@ use weld::api::log::Level;
 pub const MODS_DIR: &str = "mods";
 /// The interface version this server implements: a mod built for `0.1.P` with `P` at most this patch runs.
 pub const API_MINOR: &str = "0.1";
-pub const API_PATCH: u32 = 0;
+pub const API_PATCH: u32 = 1;
 
 /// Limits on a package (as for the content bundle).
 const MAX_FILES: usize = 4096;
@@ -298,6 +298,8 @@ pub struct BlockSpec {
     display: Option<String>,
     settings: Vec<Setting>,
     drops: Option<Drops>,
+    mined: Option<(super::loot::Tool, super::loot::Tier)>,
+    vanilla: bool,
 }
 
 #[derive(Debug, Clone, Copy)]
@@ -311,8 +313,12 @@ enum Setting {
 
 #[derive(Debug, Clone)]
 enum Drops {
+    /// 0.1.0's `drops-like`.
     Like(String),
+    /// 0.1.0's `drops-nothing`.
     Nothing,
+    /// 0.1.1's `drops`, read back from its nodes.
+    Loot(super::loot::Loot),
 }
 
 /// An item being built by a package (the `item-builder` resource).
@@ -403,6 +409,27 @@ impl weld::api::registrar::HostBlockBuilder for State {
             s.settings.push(Setting::Friction(value));
         }
     }
+    fn mined_with(&mut self, r: Resource<BlockSpec>, tool: weld::api::loot::Tool, tier: weld::api::loot::Tier) {
+        if let Some(s) = self.block_spec(&r) {
+            s.mined = Some((wire::tool(tool), wire::tier(tier)));
+        }
+    }
+    fn vanilla_behavior(&mut self, r: Resource<BlockSpec>) {
+        if let Some(s) = self.block_spec(&r) {
+            s.vanilla = true;
+        }
+    }
+    fn drops(&mut self, r: Resource<BlockSpec>, loot: Vec<weld::api::loot::LootNode>) {
+        let nodes: Vec<_> = loot.into_iter().map(wire::node).collect();
+        match super::loot::Loot::from_nodes(&nodes) {
+            Ok(loot) => {
+                if let Some(s) = self.block_spec(&r) {
+                    s.drops = Some(Drops::Loot(loot));
+                }
+            }
+            Err(e) => self.misuse.push(format!("a block's drops: {e}")),
+        }
+    }
     fn requires_tool(&mut self, r: Resource<BlockSpec>, value: bool) {
         if let Some(s) = self.block_spec(&r) {
             s.settings.push(Setting::RequiresTool(value));
@@ -481,6 +508,68 @@ impl weld::api::registrar::Host for State {
     }
     fn owner(&mut self) -> String {
         self.owner.to_owned()
+    }
+}
+
+impl weld::api::loot::Host for State {}
+
+/// The `loot` interface's types, as the model's (`loot_model.rs`).
+mod wire {
+    use super::super::loot::{Count, Node, NodeBonus, Tier, Tool};
+    use super::weld::api::loot as w;
+
+    pub(super) const fn tier(t: w::Tier) -> Tier {
+        match t {
+            w::Tier::Wood => Tier::Wood,
+            w::Tier::Stone => Tier::Stone,
+            w::Tier::Iron => Tier::Iron,
+            w::Tier::Diamond => Tier::Diamond,
+            w::Tier::Netherite => Tier::Netherite,
+        }
+    }
+
+    pub(super) const fn tool(t: w::Tool) -> Tool {
+        match t {
+            w::Tool::Pickaxe => Tool::Pickaxe,
+            w::Tool::Axe => Tool::Axe,
+            w::Tool::Shovel => Tool::Shovel,
+            w::Tool::Hoe => Tool::Hoe,
+        }
+    }
+
+    pub(super) fn node(n: w::LootNode) -> Node {
+        match n {
+            w::LootNode::Loot(b) => Node::Loot { rules: b.rules, explosion_proof: b.explosion_proof },
+            w::LootNode::Branches(b) => Node::Branches { arms: b.arms, otherwise: b.otherwise },
+            w::LootNode::Item(d) => Node::Item {
+                item: d.item,
+                count: match d.count {
+                    w::Count::Fixed(n) => Count::Fixed(n),
+                    w::Count::Range((a, b)) => Count::Range(a, b),
+                },
+                bonus: match d.bonus {
+                    w::Bonus::None => NodeBonus::None,
+                    w::Bonus::Ore => NodeBonus::Ore,
+                    w::Bonus::Uniform(m) => NodeBonus::Uniform(m),
+                },
+            },
+            w::LootNode::Chance((p, l)) => Node::Chance(p, l),
+            w::LootNode::ChanceByLevel(c) => Node::ChanceByLevel(c.enchantment, c.chances, c.then),
+            w::LootNode::Pick(list) => Node::Pick(list),
+            w::LootNode::Like(b) => Node::Like(b),
+            w::LootNode::Nested(l) => Node::Nested(l),
+            w::LootNode::CorrectTool => Node::CorrectTool,
+            w::LootNode::SilkTouch => Node::SilkTouch,
+            w::LootNode::Shears => Node::Shears,
+            w::LootNode::Enchantment(e) => Node::Enchantment(e.id, e.min, e.max),
+            w::LootNode::Tool(i) => Node::Tool(i),
+            w::LootNode::ToolTag(t) => Node::ToolTag(t),
+            w::LootNode::ToolTier(t) => Node::ToolTier(tier(t)),
+            w::LootNode::RandomChance(p) => Node::RandomChance(p),
+            w::LootNode::All(list) => Node::All(list),
+            w::LootNode::Any(list) => Node::Any(list),
+            w::LootNode::Not(c) => Node::Not(c),
+        }
     }
 }
 
@@ -647,9 +736,16 @@ fn replay(reg: &mut Registrar<'_>, ops: Vec<Op>) {
                         Setting::RequiresTool(v) => b.configure(move |c| c.requires_correct_tool_for_drops = v),
                     };
                 }
-                b = match &spec.drops {
-                    Some(Drops::Like(k)) => b.drops(super::loot::Loot::like(k)),
+                if let Some((tool, tier)) = spec.mined {
+                    b = b.mined_with(tool, tier);
+                }
+                if spec.vanilla {
+                    b = b.vanilla_behavior();
+                }
+                b = match spec.drops {
+                    Some(Drops::Like(k)) => b.drops(super::loot::Loot::like(&k)),
                     Some(Drops::Nothing) => b.drops(super::loot::Loot::nothing()),
+                    Some(Drops::Loot(loot)) => b.drops(loot),
                     None => b,
                 };
                 blocks.push(b.register());
@@ -782,6 +878,7 @@ mod tests {
     use steel_registry::Registry;
 
     use super::*;
+    use crate::mods::weld_api::loot::{Loot, Tier, Tool, correct_tool};
 
     /// A zip from `(name, bytes)` pairs.
     fn zip_of(files: &[(&str, &[u8])]) -> Vec<u8> {
@@ -889,7 +986,9 @@ mod tests {
             looks_like: Some("minecraft:redstone_block".into()),
             display: None,
             settings: vec![Setting::Strength(3.0)],
-            drops: None,
+            drops: Some(Drops::Loot(Loot::ore("minecraft:diamond"))),
+            mined: Some((Tool::Pickaxe, Tier::Iron)),
+            vanilla: false,
         };
         replay(&mut reg, vec![Op::Block(spec), Op::BlockItem(0), Op::BlockTag("minecraft:mineable/pickaxe".into(), 0), Op::BlockItem(7)]);
         assert_eq!(reg.errors.len(), 1, "{:?}", reg.errors);
@@ -897,6 +996,8 @@ mod tests {
         assert_eq!(reg.out.blocks[0].key.to_string(), "t:ruby_block");
         assert_eq!(reg.out.blocks[0].config.destroy_time, 3.0);
         assert_eq!(reg.out.items[0].key.to_string(), "t:ruby_block");
+        assert!(reg.out.blocks[0].config.requires_correct_tool_for_drops, "mined_with");
+        assert_eq!(reg.out.drops[0].loot, Loot::ore("minecraft:diamond"));
     }
 
     /// The test packages `weld steel test` builds (`tests/packages/`), when it set `WELD_TEST_PACKAGES`.
@@ -920,8 +1021,25 @@ mod tests {
         assert_eq!(keys, ["hello_wasm:glow_block", "hello_wasm:glow_block", "hello_wasm:glow_dust"]);
         assert_eq!(reg.out.mods, ["hello_wasm"]);
         let info = &reg.out.packages[0];
-        assert_eq!((info.id, info.version, info.api_version.as_str()), ("hello_wasm", "0.1.0", "0.1.0"));
+        assert_eq!((info.id, info.version, info.api_version.as_str()), ("hello_wasm", "0.1.0", "0.1.1"));
+        // the same `Loot` a woven mod would build (tests/packages/hello_wasm), sent as nodes
+        let glow = Loot::new().when(correct_tool(), |l| l.item("hello_wasm:glow_dust").count(2..=4).fortune_uniform(1));
+        assert_eq!(reg.out.drops[0].loot, glow);
+        assert!(reg.out.blocks[0].config.requires_correct_tool_for_drops, "mined_with");
         assert!(info.assets.iter().any(|(p, _)| p == "assets/hello_wasm/lang/en_us.json"));
+    }
+
+    #[test]
+    fn a_package_built_for_0_1_0_still_loads() {
+        // tests/packages/old: hello_wasm as it was built at v0.2.1, against weld_api 0.1.0
+        let Some(bytes) = test_package("hello_wasm_0.1.0.weld") else { return };
+        let package = read_package("hello_wasm_0.1.0.weld", &bytes).expect("the old package reads");
+        let mut registry = Registry::new_vanilla();
+        let mut reg = Registrar::new(&mut registry);
+        load_packages(&mut reg, vec![package], &[]);
+        assert!(reg.errors.is_empty(), "{:?}", reg.errors);
+        assert_eq!(reg.out.packages[0].api_version, "0.1.0");
+        assert_eq!(reg.out.blocks[0].key.to_string(), "hello_wasm:glow_block");
     }
 
     #[test]
