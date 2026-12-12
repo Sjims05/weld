@@ -762,6 +762,12 @@ The test for the whole step: `example_gems` rewritten on `weld-mod` only.
   twice. Tests: every kind of `Loot` survives the trip, broken lists are refused, `hello_wasm`'s drops arrive
   equal to the same `Loot` built natively, and a package built for 0.1.0 (kept in `tests/packages/old/`) still
   loads. Hook registration (`on-used`, `on-drops`) comes with the calls in part 3.
+  **Part 2 built (2026-12-12):** a package's store and instance (`package::Live`) are kept after `register`, in
+  its mod's `ModRef` entry: the mod's lock guards them together with its time spent, so a hook reaches the
+  instance only through the lock `ModRef::call` takes (no second lock to order). A failed `register` keeps
+  nothing. The epoch ticker now starts with the first package and runs for the server's run; each hook call will
+  set its own deadline (part 4). Left for part 3: a mod's stdout/stderr is collected in a buffer per run today,
+  so the hooks need a stream that logs line by line; and the registrar's calls must be refused from a hook.
 - **6e The ruby mod** on `weld-mod`, both forms (no drop code left: declared `Loot`), a small
   test mod with a `drops` hook and a `used` hook, Flint parity, in-game check with Weld Client.
 

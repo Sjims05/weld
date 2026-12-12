@@ -12,8 +12,7 @@
 use std::collections::{BTreeMap, BTreeSet};
 use std::io::Read as _;
 use std::path::Path;
-use std::sync::atomic::{AtomicBool, Ordering};
-use std::sync::{Arc, OnceLock};
+use std::sync::OnceLock;
 use std::time::Duration;
 
 use serde::Deserialize;
@@ -642,8 +641,23 @@ fn log_output(owner: &str, stdout: &MemoryOutputPipe, stderr: &MemoryOutputPipe)
     }
 }
 
-/// Compiles a package and runs its `register`, returning what it asked for and its weld_api version.
-fn run_register(package: &Package, owner: &'static str) -> Result<(Vec<Op>, String), String> {
+/// A package's running instance, kept for the server's run after `register` (its hooks call into it,
+/// wasm.md §5). Reached only through its mod's lock (`hooks::ModRef`), so one call at a time.
+pub(crate) struct Live {
+    store: Store<State>,
+    #[expect(dead_code, reason = "the hooks call into it (step 6d part 3)")]
+    instance: wasmtime::component::Instance,
+}
+
+impl std::fmt::Debug for Live {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("Live").field("mod", &self.store.data().owner).finish_non_exhaustive()
+    }
+}
+
+/// Compiles a package and runs its `register`, returning what it asked for, its weld_api version, and
+/// the instance, kept running for its hooks.
+fn run_register(package: &Package, owner: &'static str) -> Result<(Vec<Op>, String, Live), String> {
     let engine = engine();
     let component = Component::new(engine, &package.wasm).map_err(|e| format!("its code doesn't load: {e:#}"))?;
     let api = check_imports(engine, &component, &package.manifest)?;
@@ -665,13 +679,28 @@ fn run_register(package: &Package, owner: &'static str) -> Result<(Vec<Op>, Stri
     let mut store = Store::new(engine, state);
     store.limiter(|s| &mut s.limits);
     store.set_epoch_deadline(REGISTER_DEADLINE_MS);
-    let result = (|| -> wasmtime::Result<()> {
+    let result = (|| -> wasmtime::Result<wasmtime::component::Instance> {
         let instance = linker.instantiate(&mut store, &component)?;
         let register = instance.get_typed_func::<(), ()>(&mut store, "register")?;
-        register.call(&mut store, ())
+        register.call(&mut store, ())?;
+        Ok(instance)
     })();
     log_output(owner, &stdout, &stderr);
-    if let Err(e) = result {
+    let instance = match result {
+        Ok(instance) => instance,
+        Err(e) => return Err(register_failed(&e, &stderr)),
+    };
+    let state = store.data_mut();
+    if let Some(m) = state.misuse.first() {
+        return Err(format!("used the interface wrongly: {m}"));
+    }
+    let ops = std::mem::take(&mut state.ops);
+    Ok((ops, api, Live { store, instance }))
+}
+
+/// The error for a `register` that failed: the mod's panic message if it printed one.
+fn register_failed(e: &wasmtime::Error, stderr: &MemoryOutputPipe) -> String {
+    {
         let wasi_note = if format!("{e:#}").contains("wasi:") {
             " (if it names a wasi: interface, the mod needs a newer WASI than this server's wasmtime has)"
         } else {
@@ -685,16 +714,11 @@ fn run_register(package: &Package, owner: &'static str) -> Result<(Vec<Op>, Stri
             let message: Vec<&str> = lines.take_while(|l| !l.starts_with("note:")).collect();
             format!("panicked at {at}: {}", message.join(" "))
         });
-        return Err(match panic {
+        match panic {
             Some(p) => format!("`register` failed: {p}"),
             None => format!("`register` failed: {e:#}{wasi_note}"),
-        });
+        }
     }
-    let state = store.into_data();
-    if let Some(m) = state.misuse.first() {
-        return Err(format!("used the interface wrongly: {m}"));
-    }
-    Ok((state.ops, api))
 }
 
 /// Replays a package's registration into the `Registrar`, as if a woven mod had made the same calls.
@@ -787,38 +811,21 @@ fn replay(reg: &mut Registrar<'_>, ops: Vec<Op>) {
     }
 }
 
-/// Advances the engine's epoch every millisecond while it lives, so deadlines are counted in ms.
-struct Ticker {
-    stop: Arc<AtomicBool>,
-    thread: Option<std::thread::JoinHandle<()>>,
-}
-
-impl Ticker {
-    fn start() -> Self {
-        let stop = Arc::new(AtomicBool::new(false));
-        let thread = {
-            let stop = stop.clone();
-            std::thread::Builder::new()
-                .name("weld-epoch".into())
-                .spawn(move || {
-                    while !stop.load(Ordering::Relaxed) {
-                        std::thread::sleep(Duration::from_millis(1));
-                        engine().increment_epoch();
-                    }
-                })
-                .ok()
-        };
-        Self { stop, thread }
-    }
-}
-
-impl Drop for Ticker {
-    fn drop(&mut self) {
-        self.stop.store(true, Ordering::Relaxed);
-        if let Some(t) = self.thread.take() {
-            let _ = t.join();
+/// Advances the engine's epoch every millisecond from the first package on, for the server's run, so
+/// deadlines are counted in ms: `register`'s here, the hooks' later (they set their own before each call).
+fn start_ticker() {
+    static STARTED: OnceLock<()> = OnceLock::new();
+    STARTED.get_or_init(|| {
+        let ticker = std::thread::Builder::new().name("weld-epoch".into()).spawn(|| {
+            loop {
+                std::thread::sleep(Duration::from_millis(1));
+                engine().increment_epoch();
+            }
+        });
+        if let Err(e) = ticker {
+            log::error!("[Weld API] couldn't start the WebAssembly clock ({e}): mods' time limits won't hold");
         }
-    }
+    });
 }
 
 /// Loads one already-read package: runs its `register` and replays it into `reg` as mod `id`.
@@ -827,8 +834,9 @@ fn load_one(reg: &mut Registrar<'_>, package: Package) {
     reg.owner = owner;
     reg.out.mods.push(owner);
     match run_register(&package, owner) {
-        Ok((ops, api_version)) => {
+        Ok((ops, api_version, live)) => {
             replay(reg, ops);
+            super::hooks::ModRef::of(owner).keep_instance(live);
             reg.out.packages.push(PackageInfo {
                 id: owner,
                 version: Box::leak(package.manifest.version.into_boxed_str()),
@@ -867,7 +875,7 @@ fn load_packages(reg: &mut Registrar<'_>, packages: Vec<Package>, woven: &[&str]
     }
     let (ordered, errors) = load_order(packages, woven);
     reg.errors.extend(errors);
-    let _ticker = Ticker::start();
+    start_ticker();
     for p in ordered {
         load_one(reg, p);
     }
@@ -1055,5 +1063,6 @@ mod tests {
         assert_eq!(reg.errors.len(), 1, "{:?}", reg.errors);
         assert!(reg.errors[0].starts_with("mod `bad_wasm`: (package bad_wasm.weld) `register` failed:"), "{:?}", reg.errors);
         assert!(reg.errors[0].contains("on purpose"), "{:?}", reg.errors);
+        assert!(!super::super::hooks::ModRef::of("bad_wasm").has_instance(), "a failed register keeps nothing");
     }
 }

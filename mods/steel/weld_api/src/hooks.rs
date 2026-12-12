@@ -370,9 +370,18 @@ pub(crate) fn stacks(owner: &ModRef, list: Vec<(String, i32)>) -> Vec<ItemStack>
 /// One mod, as hooks call it: its lock, and whether it's switched off.
 struct ModEntry {
     id: &'static str,
-    /// The mod's lock; what it guards is the mod's time spent in hooks this tick.
-    lock: SyncMutex<Spent>,
+    /// The mod's lock; what it guards is the mod's own: its time spent in hooks this tick, and a
+    /// WebAssembly mod's running instance.
+    lock: SyncMutex<Guarded>,
     off: AtomicBool,
+}
+
+/// What a mod's lock guards.
+#[derive(Default)]
+struct Guarded {
+    spent: Spent,
+    /// A WebAssembly mod's instance (none for a woven mod).
+    wasm: Option<super::package::Live>,
 }
 
 /// A mod's time in hooks during one tick, and how many ticks in a row it went over its budget (design §6).
@@ -491,13 +500,25 @@ impl ModRef {
     /// The handle for mod `id` (one per mod for the run).
     pub(crate) fn of(id: &'static str) -> Self {
         let mut mods = super::lock(MODS.get_or_init(Mutex::default));
-        Self(mods.entry(id).or_insert_with(|| Box::leak(Box::new(ModEntry { id, lock: SyncMutex::new(Spent::default()), off: AtomicBool::new(false) }))))
+        Self(mods.entry(id).or_insert_with(|| Box::leak(Box::new(ModEntry { id, lock: SyncMutex::new(Guarded::default()), off: AtomicBool::new(false) }))))
     }
 
     /// The mod's id.
     #[must_use]
     pub fn id(&self) -> &'static str {
         self.0.id
+    }
+
+    /// Keeps a WebAssembly mod's instance for its hooks (after its `register`).
+    pub(crate) fn keep_instance(&self, live: super::package::Live) {
+        self.0.lock.lock().wasm = Some(live);
+    }
+
+    /// Whether the mod has a running WebAssembly instance.
+    #[cfg(test)]
+    #[must_use]
+    pub(crate) fn has_instance(&self) -> bool {
+        self.0.lock.lock().wasm.is_some()
     }
 
     /// Whether the mod has been switched off after a failure.
@@ -525,7 +546,7 @@ impl ModRef {
         if self.is_off() {
             return None;
         }
-        let mut spent = self.0.lock.lock();
+        let mut guarded = self.0.lock.lock();
         if self.is_off() {
             return None;
         }
@@ -535,8 +556,8 @@ impl ModRef {
             let _inside = Inside::enter();
             catch_unwind(AssertUnwindSafe(f))
         };
-        let over = spent.add(self.id(), TICK.load(Ordering::Relaxed), start.elapsed(), limits);
-        drop(spent);
+        let over = guarded.spent.add(self.id(), TICK.load(Ordering::Relaxed), start.elapsed(), limits);
+        drop(guarded);
         match (result, over) {
             // A native hook can't be stopped midway: it finishes, and then the mod has failed.
             (Ok(_), Some(why)) => {
